@@ -6,6 +6,7 @@ import {
   ChecklistIcon,
   CodeIcon,
   ImageIcon,
+  MathSigmaIcon,
   QuoteIcon,
   SketchIcon,
   TableIcon,
@@ -27,6 +28,13 @@ interface SlashMenuProps {
 }
 
 const SLASH_ACTIONS: SlashAction[] = [
+  {
+    id: 'math',
+    label: 'Rumus / Persamaan',
+    keywords: 'rumus math equation latex simbol katex sigma pecahan',
+    description: 'Tulis persamaan & simbol matematika (LaTeX)',
+    icon: <MathSigmaIcon size={16} />,
+  },
   {
     id: 'table',
     label: 'Tabel Comic Sans',

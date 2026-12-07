@@ -28,6 +28,8 @@
     "@tiptap/pm": "^2.11.5",
     "@tiptap/react": "^2.11.5",
     "@tiptap/starter-kit": "^2.11.5",
+    "@types/katex": "^0.16.8",
+    "katex": "^0.19.1",
     "next": "^16.5.0",
     "react": "19.2.3",
     "react-dom": "19.2.3",

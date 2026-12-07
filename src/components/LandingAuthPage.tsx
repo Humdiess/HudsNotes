@@ -503,7 +503,7 @@ export function LandingAuthPage({
         />
 
         {/* SECTION 1: HEADERLESS ATHENIAN SANCTUARY HERO + INTEGRATED LOGO + PLAYABLE CODEX + MARBLE STELE LOGIN */}
-        <section className="relative z-10 w-full max-w-[1260px] mx-auto px-4 sm:px-8 pt-8 pb-14 sm:pt-12 sm:pb-20 grid grid-cols-1 lg:grid-cols-12 gap-9 lg:gap-12 items-start">
+        <section className="relative z-10 w-full max-w-[1260px] mx-auto px-4 sm:px-8 pt-16 pb-14 sm:pt-12 sm:pb-20 grid grid-cols-1 lg:grid-cols-12 gap-9 lg:gap-12 items-start">
           {/* Left Stage (7 cols): Integrated Medallion Logo + Monumental Classical Serif Title + Philosopher Etching + Playable Codex Desk */}
           <div className="lg:col-span-7 space-y-6 relative">
             {/* Subtle Museum-Grade Classical Greek Philosopher Engraving blended into Marble */}
@@ -569,6 +569,24 @@ export function LandingAuthPage({
               <p className="text-[15px] sm:text-[16.5px] text-[var(--text-secondary)] leading-relaxed max-w-[54ch]">
                 Tulis gagasan, beri stabilo warna, coret diagram bebas langsung di atas teks, ubah ukuran gambar dari 8 titik, lalu ajak teman menyunting bersama secara realtime.
               </p>
+
+              {/* Quick Jump to Auth Card on Mobile Phones so login is 1 tap away */}
+              <div className="flex lg:hidden flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => scrollToAuth('login')}
+                  className="min-h-[42px] px-4 rounded-[10px] bg-[var(--accent)] text-[var(--text-on-accent)] text-sm font-semibold"
+                >
+                  Masuk Sekarang
+                </button>
+                <button
+                  type="button"
+                  onClick={() => scrollToAuth('register')}
+                  className="min-h-[42px] px-4 rounded-[10px] border border-[var(--border-control)] bg-[var(--bg-elevated)] text-[var(--text-primary)] text-sm font-semibold"
+                >
+                  Daftar Gratis
+                </button>
+              </div>
             </div>
 
             {/* Interactive Playable Alexandrian Codex Desk */}
@@ -955,7 +973,7 @@ export function LandingAuthPage({
                       </div>
                     </div>
 
-                    <label className="flex items-center justify-between gap-3 px-3 py-2 rounded-[10px] bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] text-xs">
+                    <label className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-[10px] bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] text-xs">
                       <span className="font-medium text-[var(--text-primary)] shrink-0">
                         Seret pembatas untuk intip isi di database
                       </span>

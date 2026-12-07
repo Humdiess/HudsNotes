@@ -26,6 +26,7 @@ import {
   rectsIntersect,
   renderSketchElement,
   scaleElementInBox,
+  snapAngleDeg,
   stabilizeIncomingPoint,
   translateElement,
   type RectBox,
@@ -98,6 +99,12 @@ interface InkOverlayCanvasProps {
   onResizeSelectedGroup: (
     fromBox: RectBox,
     toBox: RectBox,
+    snapshot: ResizeGroupSnapshot,
+    commitHistory: boolean
+  ) => void;
+  onRotateSelectedGroup?: (
+    center: SketchPoint,
+    deltaDeg: number,
     snapshot: ResizeGroupSnapshot,
     commitHistory: boolean
   ) => void;
@@ -185,6 +192,7 @@ export function InkOverlayCanvas({
   onCommitStrokes,
   onMoveSelectedGroup,
   onResizeSelectedGroup,
+  onRotateSelectedGroup,
   onDuplicateSelection,
   onDeleteSelection,
   onRecolorSelection,
@@ -208,6 +216,7 @@ export function InkOverlayCanvas({
   const [eraserCursor, setEraserCursor] = useState<SketchPoint | null>(null);
   const [hoverCursor, setHoverCursor] = useState<string | null>(null);
   const [liveResizeBox, setLiveResizeBox] = useState<RectBox | null>(null);
+  const [liveRotateDeg, setLiveRotateDeg] = useState<number | null>(null);
 
   const strokesRef = useRef(strokes);
   useEffect(() => {
@@ -235,7 +244,7 @@ export function InkOverlayCanvas({
   );
 
   const dragRef = useRef<{
-    mode: 'draw' | 'move-group' | 'resize-group' | 'lasso' | 'marquee' | 'erase' | null;
+    mode: 'draw' | 'move-group' | 'resize-group' | 'rotate-group' | 'lasso' | 'marquee' | 'erase' | null;
     pointerId?: number;
     startPt: SketchPoint;
     lastPt: SketchPoint;
@@ -244,6 +253,8 @@ export function InkOverlayCanvas({
     eraseDirty?: boolean;
     resizeHandle?: ResizeHandleId;
     initialBox?: RectBox;
+    rotateCenter?: SketchPoint;
+    rotateStartRad?: number;
     strokeSnapshot?: SketchElement[];
     groupSnapshot?: ResizeGroupSnapshot;
   }>({ mode: null, startPt: { x: 0, y: 0 }, lastPt: { x: 0, y: 0 }, moved: false });
@@ -286,6 +297,13 @@ export function InkOverlayCanvas({
         drag.groupSnapshot
       ) {
         onResizeSelectedGroup(drag.initialBox, drag.initialBox, drag.groupSnapshot, false);
+      } else if (
+        drag.mode === 'rotate-group' &&
+        drag.moved &&
+        drag.rotateCenter &&
+        drag.groupSnapshot
+      ) {
+        onRotateSelectedGroup?.(drag.rotateCenter, 0, drag.groupSnapshot, false);
       } else if (drag.mode === 'move-group' && drag.moved && drag.movedTotal) {
         onMoveSelectedGroup(-drag.movedTotal.dx, -drag.movedTotal.dy, false);
       }
@@ -300,6 +318,7 @@ export function InkOverlayCanvas({
       }
       setEraserCursor(null);
       setLiveResizeBox(null);
+      setLiveRotateDeg(null);
 
       dragRef.current = {
         mode: null,
@@ -308,7 +327,7 @@ export function InkOverlayCanvas({
         moved: false,
       };
     },
-    [clearPendingTouch, onCommitStrokes, onMoveSelectedGroup, onResizeSelectedGroup, updateDraft]
+    [clearPendingTouch, onCommitStrokes, onMoveSelectedGroup, onResizeSelectedGroup, onRotateSelectedGroup, updateDraft]
   );
 
   useEffect(() => {
@@ -431,6 +450,37 @@ export function InkOverlayCanvas({
         ctx.fill();
         ctx.stroke();
       }
+
+      // Bottom-center Rotate Stem + Circular Knob
+      if (onRotateSelectedGroup) {
+        const rx = bx + bw / 2;
+        const stemTop = by + bh + 3;
+        const knobY = by + bh + 26;
+        ctx.save();
+        ctx.shadowColor = 'transparent';
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(rx, stemTop);
+        ctx.lineTo(rx, knobY - 7);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.beginPath();
+        ctx.arc(rx, knobY, 7.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // Crisp circular arrow glyph inside rotate knob
+        ctx.save();
+        ctx.shadowColor = 'transparent';
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(rx, knobY, 3.6, -Math.PI * 0.85, Math.PI * 0.7);
+        ctx.stroke();
+        ctx.restore();
+      }
       ctx.restore();
     }
 
@@ -484,6 +534,7 @@ export function InkOverlayCanvas({
     height,
     lassoPoints,
     marqueeBox,
+    onRotateSelectedGroup,
     remoteLiveStrokes,
     renderStyle,
     selectionBounds,
@@ -566,6 +617,14 @@ export function InkOverlayCanvas({
     return null;
   }
 
+  function hitTestRotateHandle(pt: SketchPoint): boolean {
+    if (!onRotateSelectedGroup || !selectionBounds || totalSelected === 0) return false;
+    const pad = 6;
+    const rx = selectionBounds.x + selectionBounds.w / 2;
+    const ry = selectionBounds.y + selectionBounds.h + pad + 26;
+    return Math.hypot(pt.x - rx, pt.y - ry) <= 14;
+  }
+
   function cursorForHandle(handle: ResizeHandleId): string {
     if (handle === 'nw' || handle === 'se') return 'nwse-resize';
     if (handle === 'ne' || handle === 'sw') return 'nesw-resize';
@@ -598,7 +657,34 @@ export function InkOverlayCanvas({
     }
 
     if (tool === 'select') {
-      // 0) Check all 8 resize handles (4 corners + 4 side pills) for ANY selected object(s)!
+      // 0a) Check Rotate Knob first!
+      if (selectionBounds && totalSelected > 0 && hitTestRotateHandle(pt)) {
+        const center: SketchPoint = {
+          x: selectionBounds.x + selectionBounds.w / 2,
+          y: selectionBounds.y + selectionBounds.h / 2,
+        };
+        setLiveRotateDeg(0);
+        dragRef.current = {
+          mode: 'rotate-group',
+          pointerId,
+          startPt: pt,
+          lastPt: pt,
+          moved: false,
+          initialBox: { ...selectionBounds },
+          rotateCenter: center,
+          rotateStartRad: Math.atan2(pt.y - center.y, pt.x - center.x),
+          strokeSnapshot: currentStrokes,
+          groupSnapshot: {
+            strokes: currentStrokes,
+            images,
+            tables,
+            textBoxes,
+          },
+        };
+        return;
+      }
+
+      // 0b) Check all 8 resize handles (4 corners + 4 side pills) for ANY selected object(s)!
       if (selectionBounds && totalSelected > 0) {
         const hitHandle = hitTestSelectionHandle(pt);
         if (hitHandle) {
@@ -623,20 +709,23 @@ export function InkOverlayCanvas({
         }
       }
 
-      // 1) Direct click hit test: tight text first, then strokes/borders, images, tables
+      // 1) Direct click hit test (skip locked objects!): tight text first, then strokes/borders, images, tables
       const hitTb = [...textBoxes].reverse().find((tb) => {
+        if (tb.locked) return false;
         const b = getBoxForTextBox(tb);
         return pt.x >= b.x && pt.x <= b.x + b.w && pt.y >= b.y && pt.y <= b.y + b.h;
       });
       const hitStroke = [...currentStrokes].reverse().find((s) => hitTestElement(s, pt));
       const hitImg = [...images].reverse().find(
         (img) =>
+          !img.locked &&
           pt.x >= img.x &&
           pt.x <= img.x + img.width &&
           pt.y >= img.y &&
           pt.y <= img.y + img.height
       );
       const hitTbl = [...tables].reverse().find((tbl) => {
+        if (tbl.locked) return false;
         const b = getBoxForTable(tbl);
         return pt.x >= b.x && pt.x <= b.x + b.w && pt.y >= b.y && pt.y <= b.y + b.h;
       });
@@ -849,19 +938,23 @@ export function InkOverlayCanvas({
     const drag = dragRef.current;
     if (!drag.mode) {
       if (activeTool === 'select' && e.pointerType !== 'touch') {
-        const handle = hitTestSelectionHandle(pt);
-        if (handle) {
-          setHoverCursor(cursorForHandle(handle));
-        } else if (
-          selectionBounds &&
-          pt.x >= selectionBounds.x - 6 &&
-          pt.x <= selectionBounds.x + selectionBounds.w + 6 &&
-          pt.y >= selectionBounds.y - 6 &&
-          pt.y <= selectionBounds.y + selectionBounds.h + 6
-        ) {
-          setHoverCursor('move');
+        if (hitTestRotateHandle(pt)) {
+          setHoverCursor('grab');
         } else {
-          setHoverCursor(null);
+          const handle = hitTestSelectionHandle(pt);
+          if (handle) {
+            setHoverCursor(cursorForHandle(handle));
+          } else if (
+            selectionBounds &&
+            pt.x >= selectionBounds.x - 6 &&
+            pt.x <= selectionBounds.x + selectionBounds.w + 6 &&
+            pt.y >= selectionBounds.y - 6 &&
+            pt.y <= selectionBounds.y + selectionBounds.h + 6
+          ) {
+            setHoverCursor('move');
+          } else {
+            setHoverCursor(null);
+          }
         }
       }
       return;
@@ -871,6 +964,21 @@ export function InkOverlayCanvas({
     if (drag.mode === 'erase') {
       setEraserCursor(pt);
       applyEraserAt(pt);
+      return;
+    }
+
+    if (
+      drag.mode === 'rotate-group' &&
+      drag.rotateCenter &&
+      drag.rotateStartRad !== undefined &&
+      drag.groupSnapshot
+    ) {
+      const curRad = Math.atan2(pt.y - drag.rotateCenter.y, pt.x - drag.rotateCenter.x);
+      const rawDeg = ((curRad - drag.rotateStartRad) * 180) / Math.PI;
+      const snappedDeg = snapAngleDeg(rawDeg, e.shiftKey);
+      drag.moved = true;
+      setLiveRotateDeg(snappedDeg);
+      onRotateSelectedGroup?.(drag.rotateCenter, snappedDeg, drag.groupSnapshot, false);
       return;
     }
 
@@ -1063,6 +1171,8 @@ export function InkOverlayCanvas({
       onMoveSelectedGroup(0, 0, true);
     } else if (drag.mode === 'resize-group' && drag.moved && drag.initialBox && drag.groupSnapshot) {
       onResizeSelectedGroup(drag.initialBox, drag.initialBox, drag.groupSnapshot, true);
+    } else if (drag.mode === 'rotate-group' && drag.moved && drag.rotateCenter && drag.groupSnapshot) {
+      onRotateSelectedGroup?.(drag.rotateCenter, 0, drag.groupSnapshot, true);
     } else if (drag.mode === 'lasso') {
       const poly = lassoRef.current;
       if (poly.length >= 3) {
@@ -1071,18 +1181,20 @@ export function InkOverlayCanvas({
             .filter((s) => elementIntersectsLasso(s, poly))
             .map((s) => s.id),
           textBoxIds: textBoxes
-            .filter((tb) => boxInsideLasso(getBoxForTextBox(tb), poly))
+            .filter((tb) => !tb.locked && boxInsideLasso(getBoxForTextBox(tb), poly))
             .map((tb) => tb.id),
           imageIds: images
-            .filter((img) =>
-              boxInsideLasso(
-                { x: img.x, y: img.y, w: img.width, h: img.height },
-                poly
-              )
+            .filter(
+              (img) =>
+                !img.locked &&
+                boxInsideLasso(
+                  { x: img.x, y: img.y, w: img.width, h: img.height },
+                  poly
+                )
             )
             .map((img) => img.id),
           tableIds: tables
-            .filter((tbl) => boxInsideLasso(getBoxForTable(tbl), poly))
+            .filter((tbl) => !tbl.locked && boxInsideLasso(getBoxForTable(tbl), poly))
             .map((tbl) => tbl.id),
         });
       }
@@ -1096,18 +1208,20 @@ export function InkOverlayCanvas({
             .filter((s) => rectsIntersect(getElementBounds(s), box))
             .map((s) => s.id),
           textBoxIds: textBoxes
-            .filter((tb) => rectsIntersect(getBoxForTextBox(tb), box))
+            .filter((tb) => !tb.locked && rectsIntersect(getBoxForTextBox(tb), box))
             .map((tb) => tb.id),
           imageIds: images
-            .filter((img) =>
-              rectsIntersect(
-                { x: img.x, y: img.y, w: img.width, h: img.height },
-                box
-              )
+            .filter(
+              (img) =>
+                !img.locked &&
+                rectsIntersect(
+                  { x: img.x, y: img.y, w: img.width, h: img.height },
+                  box
+                )
             )
             .map((img) => img.id),
           tableIds: tables
-            .filter((tbl) => rectsIntersect(getBoxForTable(tbl), box))
+            .filter((tbl) => !tbl.locked && rectsIntersect(getBoxForTable(tbl), box))
             .map((tbl) => tbl.id),
         });
       }
@@ -1119,6 +1233,7 @@ export function InkOverlayCanvas({
       setEraserCursor(null);
     }
     setLiveResizeBox(null);
+    setLiveRotateDeg(null);
 
     dragRef.current = {
       mode: null,
@@ -1166,7 +1281,7 @@ export function InkOverlayCanvas({
           touchAction: isDrawingActive ? 'none' : 'auto',
           cursor: activeTool === 'select' && hoverCursor ? hoverCursor : undefined,
         }}
-        className={`absolute inset-0 z-30 block select-none ${
+        className={`absolute inset-0 z-[35] block select-none ${
           isDrawingActive
             ? activeTool === 'select'
               ? selectionBounds
@@ -1179,17 +1294,28 @@ export function InkOverlayCanvas({
         }`}
       />
 
-      {/* Live Dimension Readout Pill While Resizing */}
-      {activeTool === 'select' && liveResizeBox && (
+      {/* Live Dimension / Angle Readout Pill While Transforming */}
+      {activeTool === 'select' && (liveResizeBox || (liveRotateDeg !== null && selectionBounds)) && (
         <div
           data-print-hide="true"
           style={{
-            left: `${Math.max(24, Math.min(liveResizeBox.x + liveResizeBox.w / 2, width - 48))}px`,
-            top: `${Math.min(height - 28, liveResizeBox.y + liveResizeBox.h + 16)}px`,
+            left: `${Math.max(
+              24,
+              Math.min(
+                (liveResizeBox ?? selectionBounds)!.x + (liveResizeBox ?? selectionBounds)!.w / 2,
+                width - 48
+              )
+            )}px`,
+            top: `${Math.min(
+              height - 28,
+              (liveResizeBox ?? selectionBounds)!.y + (liveResizeBox ?? selectionBounds)!.h + 46
+            )}px`,
           }}
           className="pointer-events-none absolute z-40 -translate-x-1/2 px-2 py-0.5 rounded-[6px] bg-[var(--text-primary)] text-[var(--bg-canvas)] text-[10px] font-semibold tabular-nums shadow-sm whitespace-nowrap"
         >
-          {Math.round(liveResizeBox.w)} × {Math.round(liveResizeBox.h)}
+          {liveRotateDeg !== null
+            ? `${liveRotateDeg}°`
+            : `${Math.round(liveResizeBox!.w)} × ${Math.round(liveResizeBox!.h)}`}
         </div>
       )}
 

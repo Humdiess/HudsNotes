@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
+import { DOMParser as ProseMirrorDOMParser, Slice } from '@tiptap/pm/model';
 import StarterKit from '@tiptap/starter-kit';
 import Table from '@tiptap/extension-table';
 import TableRow from '@tiptap/extension-table-row';
@@ -29,6 +30,7 @@ import type {
   SelectMode,
   SketchElement,
   SketchPaperStyle,
+  SketchPoint,
   SketchShapeKind,
   StabilizerLevel,
   UnifiedNoteDoc,
@@ -39,6 +41,17 @@ import type { RealtimeStatus } from '@/lib/useRealtimeCollab';
 import { SlashMenu } from '@/components/editor/SlashMenu';
 import { SmartCodeBlockExtension } from '@/components/editor/SmartCodeBlockExtension';
 import {
+  BlockMathExtension,
+  hydrateMathInProseMirrorDoc,
+  InlineMathExtension,
+} from '@/components/editor/MathExtension';
+import {
+  cleanUniversalPastedHTML,
+  htmlHasRichSemantics,
+  looksLikeRawMarkdown,
+  markdownToCleanHtml,
+} from '@/lib/smartPaste';
+import {
   FontFamilyExtension,
   NOTE_FONT_OPTIONS,
   TEXT_HIGHLIGHT_SWATCHES,
@@ -48,8 +61,12 @@ import { FloatingTextBox } from '@/components/canvas/FloatingTextBox';
 import { FloatingImageItem } from '@/components/canvas/FloatingImageItem';
 import { FloatingTableItem } from '@/components/canvas/FloatingTableItem';
 import {
+  getElementBounds,
+  normalizeAngleDeg,
   QUICK_INK_COLORS,
   resolveInkColor,
+  rotateElementAroundCenter,
+  rotatePointAround,
   scaleElementInBox,
   translateElement,
   type RectBox,
@@ -76,6 +93,10 @@ import {
 } from '@/components/canvas/InkOverlayCanvas';
 import { useTheme } from '@/components/ThemeProvider';
 import {
+  AlignCenterIcon,
+  AlignJustifyIcon,
+  AlignLeftIcon,
+  AlignRightIcon,
   BulletListIcon,
   ChecklistIcon,
   ClearHighlightIcon,
@@ -94,6 +115,7 @@ import {
   LassoIcon,
   MarkerTipIcon,
   MarqueeBoxIcon,
+  MathSigmaIcon,
   MoreIcon,
   PdfIcon,
   PencilTipIcon,
@@ -134,6 +156,7 @@ interface UnifiedNoteCanvasProps {
   remoteLiveStrokes?: SketchElement[];
   isSidebarOpen: boolean;
   isFocusMode: boolean;
+  hideSidebarToggle?: boolean;
   mobileMenuTriggerRef: React.RefObject<HTMLButtonElement | null>;
   onToggleDesktopSidebar: () => void;
   onOpenMobileSidebar: () => void;
@@ -239,6 +262,7 @@ export function UnifiedNoteCanvas({
   remoteLiveStrokes = [],
   isSidebarOpen,
   isFocusMode,
+  hideSidebarToggle = false,
   mobileMenuTriggerRef,
   onToggleDesktopSidebar,
   onOpenMobileSidebar,
@@ -262,6 +286,10 @@ export function UnifiedNoteCanvas({
 }: UnifiedNoteCanvasProps) {
   const { theme } = useTheme();
   const unified = useMemo(() => normalizeToUnifiedDoc(note.content), [note.content]);
+  const hydratedBaseDoc = useMemo(
+    () => hydrateMathInProseMirrorDoc(unified.baseDoc),
+    [unified.baseDoc]
+  );
   const unifiedRef = useRef<UnifiedNoteDoc>(unified);
   useEffect(() => {
     unifiedRef.current = unified;
@@ -440,6 +468,7 @@ export function UnifiedNoteCanvas({
           height: dims.h,
           src,
           alt,
+          zIndex: 20,
         };
 
         emitDoc((prev) => ({
@@ -472,6 +501,7 @@ export function UnifiedNoteCanvas({
       y,
       width,
       style: note.tableStyle,
+      zIndex: 20,
       rows: [
         ['Kolom 1', 'Kolom 2', 'Kolom 3'],
         ['', '', ''],
@@ -507,6 +537,7 @@ export function UnifiedNoteCanvas({
         fontFamily: 'comic',
         fontSize: 19,
         color: 'auto',
+        zIndex: 22,
       };
 
       emitDoc((prev) => ({
@@ -529,6 +560,8 @@ export function UnifiedNoteCanvas({
         codeBlock: false,
       }),
       SmartCodeBlockExtension,
+      InlineMathExtension,
+      BlockMathExtension,
       FontFamilyExtension,
       Underline,
       Highlight.configure({ multicolor: true }),
@@ -537,7 +570,10 @@ export function UnifiedNoteCanvas({
         autolink: true,
         HTMLAttributes: { rel: 'noopener noreferrer nofollow', target: '_blank' },
       }),
-      TextAlign.configure({ types: ['heading', 'paragraph'] }),
+      TextAlign.configure({
+        types: ['heading', 'paragraph'],
+        alignments: ['left', 'center', 'right', 'justify'],
+      }),
       TaskList,
       TaskItem.configure({ nested: true }),
       Table.configure({ resizable: false }),
@@ -547,19 +583,48 @@ export function UnifiedNoteCanvas({
       Image.configure({ inline: false, allowBase64: true }),
       Placeholder.configure({
         placeholder:
-          'Ketik bebas di sini, klik 2x ruang kosong untuk teks melayang, Ctrl+V untuk tempel gambar, atau pilih Pena di bawah untuk langsung mencoret...',
+          'Ketik bebas di sini, tempel Markdown/Gemini langsung rapi, ketik /rumus untuk persamaan, atau pilih Pena untuk mencoret...',
       }),
     ],
-    content: unified.baseDoc,
+    content: hydratedBaseDoc,
     editorProps: {
       attributes: {
         class: 'huds-editor',
         'aria-label': 'Isi catatan',
       },
-      handlePaste: (_view, event) => {
+      transformPastedHTML: (html) => cleanUniversalPastedHTML(html),
+      handlePaste: (view, event) => {
         const items = Array.from(event.clipboardData?.items ?? []);
         if (items.some((it) => it.type.startsWith('image/'))) {
           return true;
+        }
+        // Keep raw paste literal when typing inside a code block
+        if (view.state.selection.$from.parent.type.name === 'codeBlock') {
+          return false;
+        }
+        const rawHtml = event.clipboardData?.getData('text/html') ?? '';
+        const plainText = event.clipboardData?.getData('text/plain') ?? '';
+        if (
+          plainText.trim() &&
+          !htmlHasRichSemantics(rawHtml) &&
+          looksLikeRawMarkdown(plainText)
+        ) {
+          const mdHtml = markdownToCleanHtml(plainText);
+          if (mdHtml.trim()) {
+            event.preventDefault();
+            const container = document.createElement('div');
+            container.innerHTML = mdHtml;
+            const parser = ProseMirrorDOMParser.fromSchema(view.state.schema);
+            const parsedDoc = parser.parse(container);
+            const isSingleParagraph =
+              parsedDoc.childCount === 1 &&
+              parsedDoc.firstChild?.type.name === 'paragraph';
+            const slice = isSingleParagraph
+              ? parser.parseSlice(container)
+              : new Slice(parsedDoc.content, 0, 0);
+            view.dispatch(view.state.tr.replaceSelection(slice).scrollIntoView());
+            return true;
+          }
         }
         return false;
       },
@@ -608,7 +673,7 @@ export function UnifiedNoteCanvas({
   // Apply remote realtime Tiptap text edits from other browsers/collaborators without re-emitting
   useEffect(() => {
     if (!editor || remoteSyncVersion === 0) return;
-    const incoming = unifiedRef.current.baseDoc;
+    const incoming = hydrateMathInProseMirrorDoc(unifiedRef.current.baseDoc);
     try {
       const currentJson = JSON.stringify(editor.getJSON());
       const incomingJson = JSON.stringify(incoming);
@@ -696,19 +761,19 @@ export function UnifiedNoteCanvas({
           strokeSet.has(s.id) ? translateElement(s, dx, dy) : s
         );
         const nextTextBoxes = prev.textBoxes.map((tb) => {
-          if (!tbSet.has(tb.id)) return tb;
+          if (!tbSet.has(tb.id) || tb.locked) return tb;
           const ny = Math.max(8, Math.round(tb.y + dy));
           maxY = Math.max(maxY, ny + 180);
           return { ...tb, x: Math.max(8, Math.round(tb.x + dx)), y: ny };
         });
         const nextImages = prev.images.map((img) => {
-          if (!imgSet.has(img.id)) return img;
+          if (!imgSet.has(img.id) || img.locked) return img;
           const ny = Math.max(8, Math.round(img.y + dy));
           maxY = Math.max(maxY, ny + img.height + 160);
           return { ...img, x: Math.max(8, Math.round(img.x + dx)), y: ny };
         });
         const nextTables = prev.tables.map((tbl) => {
-          if (!tblSet.has(tbl.id)) return tbl;
+          if (!tblSet.has(tbl.id) || tbl.locked) return tbl;
           const ny = Math.max(8, Math.round(tbl.y + dy));
           maxY = Math.max(maxY, ny + tbl.rows.length * 44 + 160);
           return { ...tbl, x: Math.max(8, Math.round(tbl.x + dx)), y: ny };
@@ -811,14 +876,16 @@ export function UnifiedNoteCanvas({
     emitDoc((prev) => ({
       ...prev,
       strokes: prev.strokes.filter((s) => !strokeSet.has(s.id)),
-      textBoxes: prev.textBoxes.filter((tb) => !tbSet.has(tb.id)),
-      images: prev.images.filter((img) => !imgSet.has(img.id)),
-      tables: prev.tables.filter((tbl) => !tblSet.has(tbl.id)),
+      textBoxes: prev.textBoxes.filter((tb) => tb.locked || !tbSet.has(tb.id)),
+      images: prev.images.filter((img) => img.locked || !imgSet.has(img.id)),
+      tables: prev.tables.filter((tbl) => tbl.locked || !tblSet.has(tbl.id)),
     }));
     setSelection(EMPTY_SELECTION);
   }, [emitDoc, selection]);
 
   const zoomRef = useRef(zoom);
+  const autoFittedKeyRef = useRef<string | null>(null);
+  const userManuallyZoomedRef = useRef<boolean>(false);
   useEffect(() => {
     zoomRef.current = zoom;
   }, [zoom]);
@@ -876,8 +943,8 @@ export function UnifiedNoteCanvas({
       const el = scrollRef.current;
       const sheet = sheetRef.current;
       const oldZoom = zoomRef.current;
-      // Continuous un-rounded float for 60-120fps silky smooth trackpad & pinch zoom!
-      const nextZoom = Math.min(2.5, Math.max(0.5, nextZoomRaw));
+      // Continuous un-rounded float for 60-120fps silky smooth trackpad & mobile pinch zoom!
+      const nextZoom = Math.min(3.0, Math.max(0.35, nextZoomRaw));
       if (Math.abs(nextZoom - oldZoom) < 0.001) return;
 
       if (el && sheet) {
@@ -893,6 +960,7 @@ export function UnifiedNoteCanvas({
           nextZoom,
         };
       }
+      userManuallyZoomedRef.current = Math.abs(nextZoom - 1) > 0.005;
       zoomRef.current = nextZoom;
       setZoom(nextZoom);
     },
@@ -1122,7 +1190,7 @@ export function UnifiedNoteCanvas({
         images:
           imageSet.size > 0
             ? snapshot.images.map((img) => {
-                if (!imageSet.has(img.id)) return img;
+                if (!imageSet.has(img.id) || img.locked) return img;
                 const nx = toBox.x + (img.x - fromBox.x) * sx;
                 const ny = toBox.y + (img.y - fromBox.y) * sy;
                 const nw = Math.min(860, Math.max(56, Math.round(img.width * sx)));
@@ -1139,7 +1207,7 @@ export function UnifiedNoteCanvas({
         tables:
           tableSet.size > 0
             ? snapshot.tables.map((tbl) => {
-                if (!tableSet.has(tbl.id)) return tbl;
+                if (!tableSet.has(tbl.id) || tbl.locked) return tbl;
                 const nx = toBox.x + (tbl.x - fromBox.x) * sx;
                 const ny = toBox.y + (tbl.y - fromBox.y) * sy;
                 const nw = Math.min(840, Math.max(200, Math.round(tbl.width * sx)));
@@ -1154,7 +1222,7 @@ export function UnifiedNoteCanvas({
         textBoxes:
           textBoxSet.size > 0
             ? snapshot.textBoxes.map((tb) => {
-                if (!textBoxSet.has(tb.id)) return tb;
+                if (!textBoxSet.has(tb.id) || tb.locked) return tb;
                 const nx = toBox.x + (tb.x - fromBox.x) * sx;
                 const ny = toBox.y + (tb.y - fromBox.y) * sy;
                 const nw = Math.min(720, Math.max(64, Math.round(tb.width * sx)));
@@ -1181,6 +1249,137 @@ export function UnifiedNoteCanvas({
       selection.tableIds,
       selection.textBoxIds,
     ]
+  );
+
+  const handleRotateSelectedGroup = useCallback(
+    (
+      center: SketchPoint,
+      deltaDeg: number,
+      snapshot: ResizeGroupSnapshot,
+      commitHistory: boolean
+    ) => {
+      if (commitHistory) {
+        if (selection.strokeIds.length > 0) {
+          setUndoStack((u) => [...u.slice(-39), snapshot.strokes]);
+          setRedoStack([]);
+        }
+        return;
+      }
+      const strokeSet = new Set(selection.strokeIds);
+      const imageSet = new Set(selection.imageIds);
+      const tableSet = new Set(selection.tableIds);
+      const textBoxSet = new Set(selection.textBoxIds);
+
+      emitDoc((prev) => ({
+        ...prev,
+        strokes:
+          strokeSet.size > 0
+            ? snapshot.strokes.map((s) =>
+                strokeSet.has(s.id) ? rotateElementAroundCenter(s, center, deltaDeg) : s
+              )
+            : prev.strokes,
+        images:
+          imageSet.size > 0
+            ? snapshot.images.map((img) => {
+                if (!imageSet.has(img.id) || img.locked) return img;
+                const objCenter = { x: img.x + img.width / 2, y: img.y + img.height / 2 };
+                const rotatedCenter = rotatePointAround(objCenter, center, deltaDeg);
+                return {
+                  ...img,
+                  x: Math.max(8, Math.round(rotatedCenter.x - img.width / 2)),
+                  y: Math.max(8, Math.round(rotatedCenter.y - img.height / 2)),
+                  rotation: normalizeAngleDeg((img.rotation ?? 0) + deltaDeg),
+                };
+              })
+            : prev.images,
+        tables:
+          tableSet.size > 0
+            ? snapshot.tables.map((tbl) => {
+                if (!tableSet.has(tbl.id) || tbl.locked) return tbl;
+                const estH = Math.max(88, tbl.rows.length * 40);
+                const objCenter = { x: tbl.x + tbl.width / 2, y: tbl.y + estH / 2 };
+                const rotatedCenter = rotatePointAround(objCenter, center, deltaDeg);
+                return {
+                  ...tbl,
+                  x: Math.max(8, Math.round(rotatedCenter.x - tbl.width / 2)),
+                  y: Math.max(8, Math.round(rotatedCenter.y - estH / 2)),
+                  rotation: normalizeAngleDeg((tbl.rotation ?? 0) + deltaDeg),
+                };
+              })
+            : prev.tables,
+        textBoxes:
+          textBoxSet.size > 0
+            ? snapshot.textBoxes.map((tb) => {
+                if (!textBoxSet.has(tb.id) || tb.locked) return tb;
+                const estH = Math.max(36, tb.fontSize * 1.5);
+                const objCenter = { x: tb.x + tb.width / 2, y: tb.y + estH / 2 };
+                const rotatedCenter = rotatePointAround(objCenter, center, deltaDeg);
+                return {
+                  ...tb,
+                  x: Math.max(8, Math.round(rotatedCenter.x - tb.width / 2)),
+                  y: Math.max(8, Math.round(rotatedCenter.y - estH / 2)),
+                  rotation: normalizeAngleDeg((tb.rotation ?? 0) + deltaDeg),
+                };
+              })
+            : prev.textBoxes,
+      }));
+    },
+    [
+      emitDoc,
+      selection.imageIds,
+      selection.strokeIds,
+      selection.tableIds,
+      selection.textBoxIds,
+    ]
+  );
+
+  const adjustObjectLayer = useCallback(
+    (kind: 'image' | 'table' | 'textBox', id: string, direction: 'up' | 'down') => {
+      emitDoc((prev) => {
+        const allZs: number[] = [
+          ...prev.images.map((i) => i.zIndex ?? 20),
+          ...prev.tables.map((t) => t.zIndex ?? 20),
+          ...prev.textBoxes.map((tb) => tb.zIndex ?? 22),
+        ];
+        const maxZ = allZs.length > 0 ? Math.max(...allZs) : 20;
+        const aboveTextZs = allZs.filter((z) => z > 10);
+        const minAboveText = aboveTextZs.length > 0 ? Math.min(...aboveTextZs) : 20;
+
+        const computeNextZ = (curZ: number): number => {
+          if (direction === 'up') {
+            if (curZ < 10) return Math.min(32, Math.max(20, maxZ + 1));
+            return Math.min(32, Math.max(curZ + 1, maxZ + 1));
+          }
+          if (curZ <= 10) return 5;
+          if (curZ <= minAboveText) return 5;
+          return Math.max(12, minAboveText - 1);
+        };
+
+        if (kind === 'image') {
+          return {
+            ...prev,
+            images: prev.images.map((img) =>
+              img.id === id ? { ...img, zIndex: computeNextZ(img.zIndex ?? 20) } : img
+            ),
+          };
+        }
+        if (kind === 'table') {
+          return {
+            ...prev,
+            tables: prev.tables.map((tbl) =>
+              tbl.id === id ? { ...tbl, zIndex: computeNextZ(tbl.zIndex ?? 20) } : tbl
+            ),
+          };
+        }
+        return {
+          ...prev,
+          textBoxes: prev.textBoxes.map((tb) =>
+            tb.id === id ? { ...tb, zIndex: computeNextZ(tb.zIndex ?? 22) } : tb
+          ),
+        };
+      });
+    },
+    [emitDoc]
   );
 
   const handleRestyleSelectedWidth = useCallback(
@@ -1244,9 +1443,9 @@ export function UnifiedNoteCanvas({
     const cur = unifiedRef.current;
     setSelection({
       strokeIds: cur.strokes.map((s) => s.id),
-      textBoxIds: cur.textBoxes.map((tb) => tb.id),
-      imageIds: cur.images.map((i) => i.id),
-      tableIds: cur.tables.map((t) => t.id),
+      textBoxIds: cur.textBoxes.filter((tb) => !tb.locked).map((tb) => tb.id),
+      imageIds: cur.images.filter((i) => !i.locked).map((i) => i.id),
+      tableIds: cur.tables.filter((t) => !t.locked).map((t) => t.id),
     });
   }, []);
 
@@ -1573,6 +1772,9 @@ export function UnifiedNoteCanvas({
       setSlash((prev) => ({ ...prev, active: false }));
 
       switch (actionId) {
+        case 'math':
+          editor.chain().focus().insertInlineMath('').run();
+          break;
         case 'table':
           insertFloatingTable();
           break;
@@ -1663,6 +1865,82 @@ export function UnifiedNoteCanvas({
               backgroundSize: '24px 24px',
             }
           : {};
+
+  const isMobileViewport = workspaceSize.width < 680;
+
+  const contentMaxX = useMemo(() => {
+    let maxX = 0;
+    for (const s of unified.strokes) {
+      const b = getElementBounds(s);
+      if (b.x + b.w > maxX) maxX = b.x + b.w;
+    }
+    for (const img of unified.images) {
+      if (img.x + img.width > maxX) maxX = img.x + img.width;
+    }
+    for (const tbl of unified.tables) {
+      if (tbl.x + tbl.width > maxX) maxX = tbl.x + tbl.width;
+    }
+    for (const tb of unified.textBoxes) {
+      if (tb.x + tb.width > maxX) maxX = tb.x + tb.width;
+    }
+    return maxX;
+  }, [unified.images, unified.strokes, unified.tables, unified.textBoxes]);
+
+  const hasVisualCanvasItems =
+    unified.strokes.length > 0 ||
+    unified.images.length > 0 ||
+    unified.tables.length > 0 ||
+    unified.textBoxes.length > 0;
+
+  // 1:1 PC = Phone = Split-Screen Canonical Page Width!
+  // Any note containing visual canvas objects (images, tables, textBoxes, strokes)
+  // locks to the exact same canonical width (900px) and identical inner padding across
+  // PC, tablet, split-screen, and phone, auto-fitting smoothly to narrower viewports
+  // so text wrapping and floating image coordinates NEVER drift or overlap!
+  const CANONICAL_PAGE_WIDTH = 900;
+  const canonicalCanvasWidth = Math.max(CANONICAL_PAGE_WIDTH, Math.ceil(contentMaxX + 48));
+  const useCanonicalCanvas = hasVisualCanvasItems;
+  const isWideMobileCanvas =
+    useCanonicalCanvas && workspaceSize.width > 0 && workspaceSize.width - 16 < canonicalCanvasWidth;
+  const effectiveSheetWidth = useCanonicalCanvas
+    ? canonicalCanvasWidth
+    : Math.max(sheetMetrics.width, Math.ceil(contentMaxX + 36));
+
+  const mobileFitZoom = isWideMobileCanvas
+    ? Math.max(0.35, Math.min(1, (workspaceSize.width - 16) / canonicalCanvasWidth))
+    : 1;
+
+  useEffect(() => {
+    userManuallyZoomedRef.current = false;
+    autoFittedKeyRef.current = null;
+  }, [note.id]);
+
+  useEffect(() => {
+    if (!isWideMobileCanvas) {
+      if (autoFittedKeyRef.current !== null && !userManuallyZoomedRef.current) {
+        autoFittedKeyRef.current = null;
+        const id = requestAnimationFrame(() => {
+          zoomRef.current = 1;
+          setZoom(1);
+        });
+        return () => cancelAnimationFrame(id);
+      }
+      return;
+    }
+    if (workspaceSize.width < 260 || userManuallyZoomedRef.current) return;
+    const fitKey = `${note.id}:${workspaceSize.width}:${canonicalCanvasWidth}`;
+    if (autoFittedKeyRef.current === fitKey) return;
+    autoFittedKeyRef.current = fitKey;
+    const fit = Math.max(
+      0.35,
+      Math.min(1, (workspaceSize.width - 16) / canonicalCanvasWidth)
+    );
+    const id = requestAnimationFrame(() => {
+      zoomRef.current = fit;
+      setZoom(fit);
+    });
+    return () => cancelAnimationFrame(id);
+  }, [canonicalCanvasWidth, isWideMobileCanvas, note.id, workspaceSize.width]);
 
   const activeInkTool = isInkTool(mode) ? mode : null;
   const itemsInteractive = mode === 'type' && !readOnly && !isPanMode && !spaceHeld;
@@ -2348,6 +2626,73 @@ export function UnifiedNoteCanvas({
           >
             <CodeIcon size={15} />
           </button>
+
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().insertInlineMath('').run()}
+            aria-label="Sisipkan rumus matematika"
+            data-tip="Sisipkan rumus LaTeX / simbol (atau ketik $rumus$)"
+            className="w-7 h-7 inline-flex items-center justify-center rounded-[7px] text-[var(--accent)] hover:bg-[var(--accent-soft)] shrink-0"
+          >
+            <MathSigmaIcon size={15} />
+          </button>
+
+          <span aria-hidden="true" className={secondaryDividerClass} />
+
+          {/* Paragraph Alignment: Left, Center, Right, Justify */}
+          <div
+            className={`flex items-center gap-0.5 shrink-0 ${isToolbarVertical ? 'flex-col w-full' : ''}`}
+            role="group"
+            aria-label="Perataan paragraf"
+          >
+            {(
+              [
+                {
+                  id: 'left',
+                  label: 'Rata kiri',
+                  tip: 'Rata kiri (Ctrl+Shift+L)',
+                  Icon: AlignLeftIcon,
+                },
+                {
+                  id: 'center',
+                  label: 'Rata tengah',
+                  tip: 'Rata tengah (Ctrl+Shift+E)',
+                  Icon: AlignCenterIcon,
+                },
+                {
+                  id: 'right',
+                  label: 'Rata kanan',
+                  tip: 'Rata kanan (Ctrl+Shift+R)',
+                  Icon: AlignRightIcon,
+                },
+                {
+                  id: 'justify',
+                  label: 'Rata kanan kiri',
+                  tip: 'Rata kanan kiri (Ctrl+Shift+J)',
+                  Icon: AlignJustifyIcon,
+                },
+              ] as const
+            ).map(({ id, label, tip, Icon }) => {
+              const active = editor.isActive({ textAlign: id });
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => editor.chain().focus().setTextAlign(id).run()}
+                  aria-label={label}
+                  aria-pressed={active}
+                  data-tip={tip}
+                  className={`w-7 h-7 inline-flex items-center justify-center rounded-[7px] shrink-0 transition-colors ${
+                    active
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Icon size={14} />
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
     </>
@@ -2613,7 +2958,7 @@ export function UnifiedNoteCanvas({
 
   return (
     <div
-      className={`flex-1 min-w-0 flex flex-col h-dvh bg-[var(--bg-canvas)] relative ${
+      className={`flex-1 min-w-0 min-h-0 flex flex-col h-full bg-[var(--bg-canvas)] relative ${
         note.tableStyle === 'comic' ? 'table-style-comic' : 'table-style-clean'
       }`}
       onDragOver={(e) => {
@@ -2660,7 +3005,7 @@ export function UnifiedNoteCanvas({
       <div data-print-hide="true" className="@container relative z-[60] shrink-0">
         <header className="flex items-center justify-between gap-2 px-2.5 sm:px-4 h-13 border-b border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]">
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            {!isSharedView && (
+            {!isSharedView && !hideSidebarToggle && (
               <>
                 <button
                   ref={mobileMenuTriggerRef}
@@ -2841,8 +3186,20 @@ export function UnifiedNoteCanvas({
               <button
                 type="button"
                 aria-label="Reset zoom ke 100%"
-                onClick={() => applyZoomAtClientPoint(1)}
-                data-tip="Cubit 2 jari untuk zoom & geser · Klik reset 100% (Ctrl+0)"
+                onClick={() => {
+                  if (isWideMobileCanvas && Math.abs(zoom - mobileFitZoom) > 0.04) {
+                    applyZoomAtClientPoint(mobileFitZoom);
+                    userManuallyZoomedRef.current = false;
+                  } else {
+                    applyZoomAtClientPoint(1);
+                    userManuallyZoomedRef.current = isWideMobileCanvas;
+                  }
+                }}
+                data-tip={
+                  isWideMobileCanvas
+                    ? 'Klik untuk ganti Pas Layar / 100% · Cubit 2 jari untuk zoom & geser'
+                    : 'Cubit 2 jari untuk zoom & geser · Klik reset 100% (Ctrl+0)'
+                }
                 className="px-2 @[600px]:px-1.5 h-9 @[600px]:h-8 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] tabular-nums"
               >
                 {Math.round(zoom * 100)}%
@@ -2973,10 +3330,18 @@ export function UnifiedNoteCanvas({
                       </button>
                       <button
                         type="button"
-                        onClick={() => applyZoomAtClientPoint(1)}
-                        className="min-w-[48px] h-8 px-2 rounded-[7px] text-xs font-semibold tabular-nums text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        onClick={() =>
+                          applyZoomAtClientPoint(
+                            isWideMobileCanvas && Math.abs(zoom - mobileFitZoom) > 0.04
+                              ? mobileFitZoom
+                              : 1
+                          )
+                        }
+                        className="min-w-[54px] h-8 px-2 rounded-[7px] text-xs font-semibold tabular-nums text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                       >
-                        {Math.round(zoom * 100)}%
+                        {isWideMobileCanvas && Math.abs(zoom - mobileFitZoom) > 0.04
+                          ? 'Pas'
+                          : `${Math.round(zoom * 100)}%`}
                       </button>
                       <button
                         type="button"
@@ -3389,21 +3754,25 @@ export function UnifiedNoteCanvas({
               } ${
                 !isToolbarPinned && toolbarLayout.dock === 'top'
                   ? hasSecondaryStrip
-                    ? 'pt-28 pb-20 px-3 sm:px-6 lg:px-10'
-                    : 'pt-20 pb-20 px-3 sm:px-6 lg:px-10'
+                    ? 'pt-28 pb-24 px-2 sm:px-6 lg:px-10'
+                    : 'pt-20 pb-24 px-2 sm:px-6 lg:px-10'
                   : !isToolbarPinned && toolbarLayout.dock === 'left'
                     ? hasSecondaryStrip
-                      ? 'pt-5 pb-28 pl-32 pr-3 sm:pr-6 lg:pr-10'
-                      : 'pt-5 pb-28 pl-16 pr-3 sm:pr-6 lg:pr-10'
+                      ? 'pt-3 sm:pt-5 pb-32 pl-2 sm:pl-32 pr-2 sm:pr-6 lg:pr-10'
+                      : 'pt-3 sm:pt-5 pb-32 pl-2 sm:pl-16 pr-2 sm:pr-6 lg:pr-10'
                     : !isToolbarPinned && toolbarLayout.dock === 'right'
                       ? hasSecondaryStrip
-                        ? 'pt-5 pb-28 pl-3 sm:pl-6 lg:pl-10 pr-32'
-                        : 'pt-5 pb-28 pl-3 sm:pl-6 lg:pl-10 pr-16'
-                      : 'px-3 sm:px-6 lg:px-10 pt-5 pb-40'
+                        ? 'pt-3 sm:pt-5 pb-32 pl-2 sm:pl-6 lg:pl-10 pr-2 sm:pr-32'
+                        : 'pt-3 sm:pt-5 pb-32 pl-2 sm:pl-6 lg:pl-10 pr-2 sm:pr-16'
+                      : 'px-2 sm:px-6 lg:px-10 pt-3 sm:pt-5 pb-40'
               }`}
               style={{
                 ...(zoom > 1.02 || isPanMode || spaceHeld
-                  ? { paddingLeft: '14vw', paddingRight: '14vw', paddingBottom: '34vh' }
+                  ? {
+                      paddingLeft: isMobileViewport ? '24px' : '14vw',
+                      paddingRight: isMobileViewport ? '24px' : '14vw',
+                      paddingBottom: '34vh',
+                    }
                   : {}),
                 ...(isPanMode ? { touchAction: 'none' } : {}),
               }}
@@ -3411,8 +3780,11 @@ export function UnifiedNoteCanvas({
               <div
                 data-print-expand="true"
                 style={{
-                  width: zoom !== 1 ? `${Math.round(sheetMetrics.width * zoom)}px` : undefined,
-                  maxWidth: zoom > 1 ? 'none' : undefined,
+                  width:
+                    useCanonicalCanvas || zoom !== 1
+                      ? `${Math.round(effectiveSheetWidth * zoom)}px`
+                      : undefined,
+                  maxWidth: useCanonicalCanvas || zoom > 1 ? 'none' : undefined,
                   minHeight: `${Math.round(sheetMetrics.height * zoom)}px`,
                 }}
                 className="mx-auto w-full max-w-[920px]"
@@ -3422,7 +3794,10 @@ export function UnifiedNoteCanvas({
                   data-print-sheet="true"
                   style={{
                     minHeight: `${unified.minHeight}px`,
-                    width: zoom !== 1 ? `${sheetMetrics.width}px` : undefined,
+                    width:
+                      useCanonicalCanvas || zoom !== 1
+                        ? `${effectiveSheetWidth}px`
+                        : undefined,
                     transform: zoom !== 1 ? `scale(${zoom})` : undefined,
                     transformOrigin: '0 0',
                     willChange: zoom !== 1 ? 'transform' : undefined,
@@ -3436,7 +3811,9 @@ export function UnifiedNoteCanvas({
                     const scale = zoom > 0 ? zoom : 1;
                     onCursorMove((e.clientX - rect.left) / scale, (e.clientY - rect.top) / scale);
                   }}
-                  className={`relative w-full rounded-[18px] px-4 sm:px-8 lg:px-10 pt-6 pb-28 ${
+                  className={`relative w-full rounded-[18px] pt-6 pb-28 ${
+                    useCanonicalCanvas ? 'px-10' : 'px-4 sm:px-8 lg:px-10'
+                  } ${
                     isPanMode || spaceHeld
                       ? 'cursor-grab'
                       : mode === 'textbox'
@@ -3445,11 +3822,11 @@ export function UnifiedNoteCanvas({
                   }`}
                 >
             <h1 className="sr-only">{note.title.trim() || 'Catatan baru'}</h1>
-            <label htmlFor="note-title-input" className="sr-only">
+            <label htmlFor={`note-title-input-${note.id}`} className="sr-only">
               Judul catatan
             </label>
             <input
-              id="note-title-input"
+              id={`note-title-input-${note.id}`}
               type="text"
               readOnly={!itemsInteractive}
               value={note.title}
@@ -3461,7 +3838,11 @@ export function UnifiedNoteCanvas({
                 }
               }}
               placeholder="Judul catatan (opsional)"
-              className="relative z-10 w-full bg-transparent border-0 p-0 text-[clamp(1.55rem,1.3rem+0.9vw,2.1rem)] font-bold tracking-[-0.025em] leading-tight text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]/55 focus:outline-none"
+              className={`relative z-10 w-full bg-transparent border-0 p-0 font-bold tracking-[-0.025em] leading-tight text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]/55 focus:outline-none ${
+                useCanonicalCanvas
+                  ? 'text-[30px]'
+                  : 'text-[clamp(1.55rem,1.3rem+0.9vw,2.1rem)]'
+              }`}
             />
 
             <div className="relative z-10 flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-1.5 mb-5 text-xs text-[var(--text-secondary)]">
@@ -3514,6 +3895,8 @@ export function UnifiedNoteCanvas({
                     minHeight: Math.max(prev.minHeight, next.y + next.height + 160),
                   }))
                 }
+                onBringForward={(id) => adjustObjectLayer('image', id, 'up')}
+                onSendBackward={(id) => adjustObjectLayer('image', id, 'down')}
                 onDuplicate={(srcImg) =>
                   emitDoc((prev) => ({
                     ...prev,
@@ -3555,6 +3938,8 @@ export function UnifiedNoteCanvas({
                     ),
                   }))
                 }
+                onBringForward={(id) => adjustObjectLayer('table', id, 'up')}
+                onSendBackward={(id) => adjustObjectLayer('table', id, 'down')}
                 onDuplicate={(srcTbl) =>
                   emitDoc((prev) => ({
                     ...prev,
@@ -3598,6 +3983,8 @@ export function UnifiedNoteCanvas({
                     minHeight: Math.max(prev.minHeight, next.y + 180),
                   }))
                 }
+                onBringForward={(id) => adjustObjectLayer('textBox', id, 'up')}
+                onSendBackward={(id) => adjustObjectLayer('textBox', id, 'down')}
                 onDelete={(id) => {
                   if (freshTextBoxId === id) setFreshTextBoxId(null);
                   emitDoc((prev) => ({
@@ -3610,7 +3997,7 @@ export function UnifiedNoteCanvas({
 
             {/* Full-Page Ink, Excalidraw Shapes, Dual Eraser & Multi-Select Lasso Overlay */}
             <InkOverlayCanvas
-              width={sheetMetrics.width}
+              width={effectiveSheetWidth}
               height={sheetMetrics.height}
               zoom={zoom}
               strokes={unified.strokes}
@@ -3633,6 +4020,7 @@ export function UnifiedNoteCanvas({
               onCommitStrokes={handleCommitStrokes}
               onMoveSelectedGroup={handleMoveSelectedGroup}
               onResizeSelectedGroup={handleResizeSelectedGroup}
+              onRotateSelectedGroup={handleRotateSelectedGroup}
               onDuplicateSelection={handleDuplicateSelection}
               onDeleteSelection={handleDeleteSelection}
               onRecolorSelection={handleRecolorSelection}

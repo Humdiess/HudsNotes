@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { AuthUser, FolderRecord, NoteListItem } from '@/types/note';
 import {
   CloseIcon,
@@ -16,6 +16,7 @@ import {
   SearchIcon,
   ShieldLockIcon,
   SketchIcon,
+  SplitScreenIcon,
   SunIcon,
   TrashIcon,
 } from '@/components/icons/Icons';
@@ -97,6 +98,7 @@ interface SidebarProps {
   notes: NoteListItem[];
   folders: FolderRecord[];
   activeNoteId: string | null;
+  secondaryActiveNoteId?: string | null;
   activeFolderId: string;
   filter: SidebarFilter;
   searchQuery: string;
@@ -109,6 +111,8 @@ interface SidebarProps {
   isDesktopOpen: boolean;
   onCloseMobile: () => void;
   onSelectNote: (id: string) => void;
+  onPrefetchNote?: (id: string) => void;
+  onOpenInSplit?: (id: string) => void;
   onCreateNote: (templateId?: string, folderIdOverride?: string | null) => void;
   onSelectFolder: (folderId: string) => void;
   onCreateFolder: (name: string, parentId?: string | null) => Promise<void>;
@@ -131,6 +135,11 @@ const FILTER_OPTIONS: Array<{ id: SidebarFilter; label: string }> = [
   { id: 'trash', label: 'Sampah' },
 ];
 
+const SHORT_DATE_FMT = new Intl.DateTimeFormat('id-ID', {
+  day: 'numeric',
+  month: 'short',
+});
+
 function formatRelativeTime(iso: string): string {
   const date = new Date(iso);
   const diffMs = Date.now() - date.getTime();
@@ -142,19 +151,17 @@ function formatRelativeTime(iso: string): string {
   const diffDay = Math.floor(diffHour / 24);
   if (diffDay === 1) return '1h';
   if (diffDay < 7) return `${diffDay}h`;
-  return new Intl.DateTimeFormat('id-ID', {
-    day: 'numeric',
-    month: 'short',
-  }).format(date);
+  return SHORT_DATE_FMT.format(date);
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   user,
   legacyCount,
   onOpenClaimLegacy,
   notes,
   folders,
   activeNoteId,
+  secondaryActiveNoteId = null,
   filter,
   searchQuery,
   activeTag,
@@ -166,6 +173,8 @@ export function Sidebar({
   isDesktopOpen,
   onCloseMobile,
   onSelectNote,
+  onPrefetchNote,
+  onOpenInSplit,
   onCreateNote,
   onCreateFolder,
   onRenameFolder,
@@ -200,12 +209,15 @@ export function Sidebar({
   );
 
   const allFlatFolders = useMemo(() => buildFlatFolderTree(folders), [folders]);
+  const folderById = useMemo(
+    () => new Map(folders.map((f) => [f.id, f])),
+    [folders]
+  );
 
   const folderChildrenMap = useMemo(() => {
-    const existingIds = new Set(folders.map((f) => f.id));
     const map = new Map<string | null, FolderRecord[]>();
     for (const f of folders) {
-      const key = f.parentId && existingIds.has(f.parentId) ? f.parentId : null;
+      const key = f.parentId && folderById.has(f.parentId) ? f.parentId : null;
       const list = map.get(key) ?? [];
       list.push(f);
       map.set(key, list);
@@ -214,19 +226,18 @@ export function Sidebar({
       list.sort((a, b) => a.name.localeCompare(b.name, 'id'));
     }
     return map;
-  }, [folders]);
+  }, [folderById, folders]);
 
   const notesByFolderMap = useMemo(() => {
-    const existingIds = new Set(folders.map((f) => f.id));
     const map = new Map<string | null, NoteListItem[]>();
     for (const n of notes) {
-      const key = n.folderId && existingIds.has(n.folderId) ? n.folderId : null;
+      const key = n.folderId && folderById.has(n.folderId) ? n.folderId : null;
       const list = map.get(key) ?? [];
       list.push(n);
       map.set(key, list);
     }
     return map;
-  }, [folders, notes]);
+  }, [folderById, notes]);
 
   const isTreeMode =
     filter === 'all' && !searchQuery.trim() && !activeTag.trim();
@@ -361,16 +372,18 @@ export function Sidebar({
 
   function renderNoteRow(item: NoteListItem, compactTree: boolean) {
     const selected = item.id === activeNoteId;
+    const isSecondary = item.id === secondaryActiveNoteId && !selected;
     const isMovingNote = movingNoteId === item.id;
     const folderName =
       !compactTree && item.folderId
-        ? folders.find((f) => f.id === item.folderId)?.name
+        ? folderById.get(item.folderId)?.name ?? null
         : null;
 
     return (
       <li
         key={item.id}
         draggable={!item.isTrashed}
+        style={{ contentVisibility: 'auto', containIntrinsicSize: compactTree ? '36px' : '58px' }}
         onDragStart={(e) => {
           e.stopPropagation();
           dragPayloadRef.current = { kind: 'note', id: item.id };
@@ -390,6 +403,8 @@ export function Sidebar({
           role="button"
           tabIndex={0}
           aria-current={selected ? 'true' : undefined}
+          onPointerEnter={() => onPrefetchNote?.(item.id)}
+          onFocus={() => onPrefetchNote?.(item.id)}
           onClick={() => {
             onSelectNote(item.id);
             onCloseMobile();
@@ -406,13 +421,17 @@ export function Sidebar({
           } ${
             selected
               ? 'bg-[var(--bg-active)] border-[var(--border-subtle)] text-[var(--text-primary)]'
-              : 'bg-transparent border-transparent hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
+              : isSecondary
+                ? 'bg-[var(--bg-hover)]/75 border-[var(--border-subtle)]/60 text-[var(--text-primary)]'
+                : 'bg-transparent border-transparent hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
           }`}
         >
-          {selected && (
+          {(selected || isSecondary) && (
             <span
               aria-hidden="true"
-              className="absolute left-0.5 top-1.5 bottom-1.5 w-[3px] rounded-full bg-[var(--accent)]"
+              className={`absolute left-0.5 top-1.5 bottom-1.5 w-[3px] rounded-full ${
+                selected ? 'bg-[var(--accent)]' : 'bg-[var(--accent)]/50'
+              }`}
             />
           )}
 
@@ -473,20 +492,38 @@ export function Sidebar({
           )}
         </div>
 
-        {/* Accessible 1-click Move Note button */}
-        {!item.isTrashed && folders.length > 0 && (
-          <button
-            type="button"
-            aria-label="Pindahkan catatan ke folder"
-            title="Pindahkan ke folder (atau seret ke folder)"
-            onClick={(e) => {
-              e.stopPropagation();
-              setMovingNoteId(isMovingNote ? null : item.id);
-            }}
-            className="absolute right-1 top-1/2 -translate-y-1/2 w-6 h-6 inline-flex items-center justify-center rounded-[6px] text-[var(--text-secondary)] opacity-0 group-hover/note:opacity-100 focus:opacity-100 hover:bg-[var(--bg-canvas)] hover:text-[var(--accent)] transition-opacity"
-          >
-            <FolderIcon size={11} />
-          </button>
+        {/* Quick Hover Actions: Split Screen + Move to Folder */}
+        {!item.isTrashed && (
+          <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-0 group-hover/note:opacity-100 focus-within:opacity-100 transition-opacity">
+            {onOpenInSplit && (
+              <button
+                type="button"
+                aria-label={`Buka ${item.title || 'catatan'} di split screen`}
+                data-tip="Buka berdampingan (Split Screen)"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenInSplit(item.id);
+                }}
+                className="hidden md:inline-flex w-6 h-6 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-canvas)] hover:text-[var(--accent)]"
+              >
+                <SplitScreenIcon size={11} />
+              </button>
+            )}
+            {folders.length > 0 && (
+              <button
+                type="button"
+                aria-label="Pindahkan catatan ke folder"
+                data-tip="Pindahkan ke folder (atau seret ke folder)"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMovingNoteId(isMovingNote ? null : item.id);
+                }}
+                className="w-6 h-6 inline-flex items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-canvas)] hover:text-[var(--accent)]"
+              >
+                <FolderIcon size={11} />
+              </button>
+            )}
+          </div>
         )}
 
         {isMovingNote && (
@@ -738,8 +775,9 @@ export function Sidebar({
 
   const rootFolders = folderChildrenMap.get(null) ?? [];
   const rootNotes = notesByFolderMap.get(null) ?? [];
+  const shouldRenderTree = isDesktopOpen || isMobileOpen;
 
-  const sidebarContent = (
+  const sidebarContent = shouldRenderTree ? (
     <div className="flex flex-col h-full bg-[var(--bg-sidebar)] text-[var(--text-primary)] border-r border-[var(--border-subtle)] select-none">
       {/* Top Header */}
       <div className="flex items-center justify-between gap-2 px-3.5 pt-3.5 pb-2.5 shrink-0">
@@ -1095,7 +1133,7 @@ export function Sidebar({
         </div>
       </footer>
     </div>
-  );
+  ) : null;
 
   return (
     <>
@@ -1128,4 +1166,4 @@ export function Sidebar({
       )}
     </>
   );
-}
+});

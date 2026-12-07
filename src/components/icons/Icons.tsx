@@ -684,3 +684,90 @@ export function GitHubIcon({
   );
 }
 
+export function UnlockIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="5" y="10.5" width="14" height="9.5" rx="2.5" />
+      <path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 6.7-1.4" />
+    </IconBase>
+  );
+}
+
+export function LayerUpIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M12 4.5l7.5 4.2L12 13 4.5 8.7 12 4.5Z" />
+      <path d="M5 13.5L12 17.5l7-4" opacity="0.55" />
+      <path d="M12 9.5V6.5M10.3 8l1.7-1.7L13.7 8" />
+    </IconBase>
+  );
+}
+
+export function LayerDownIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M12 6.5l7.5 4.2L12 15 4.5 10.7 12 6.5Z" opacity="0.55" />
+      <path d="M5 15.5L12 19.5l7-4" />
+      <path d="M12 11.5v3M10.3 13l1.7 1.7 1.7-1.7" />
+    </IconBase>
+  );
+}
+
+export function MathSigmaIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M18 6.5V5H6.5l6 7-6 7H18v-1.5" />
+    </IconBase>
+  );
+}
+
+export function AlignLeftIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M4 6.5h16M4 11h11M4 15.5h14M4 20h9" />
+    </IconBase>
+  );
+}
+
+export function AlignCenterIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M4 6.5h16M6.5 11h11M5 15.5h14M7.5 20h9" />
+    </IconBase>
+  );
+}
+
+export function AlignRightIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M4 6.5h16M9 11h11M6 15.5h14M11 20h9" />
+    </IconBase>
+  );
+}
+
+export function AlignJustifyIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M4 6.5h16M4 11h16M4 15.5h16M4 20h16" />
+    </IconBase>
+  );
+}
+
+export function RotateIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" />
+      <path d="M19.5 4.5v4.2h-4.2" />
+    </IconBase>
+  );
+}
+
+export function SplitScreenIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+      <path d="M12 4.5v15" />
+    </IconBase>
+  );
+}
+

@@ -202,6 +202,67 @@ function buildCalloutPolygon(x: number, y: number, w: number, h: number): Sketch
   ];
 }
 
+export function normalizeAngleDeg(deg: number): number {
+  let a = ((deg % 360) + 360) % 360;
+  if (a > 180) a -= 360;
+  const rounded = Math.round(a);
+  if (rounded === -180) return 180;
+  return rounded === 0 ? 0 : rounded;
+}
+
+export function snapAngleDeg(rawDeg: number, shiftKey: boolean): number {
+  const norm = normalizeAngleDeg(rawDeg);
+  if (shiftKey) {
+    return normalizeAngleDeg(Math.round(norm / 15) * 15);
+  }
+  for (const c of [-180, -90, 0, 90, 180]) {
+    if (Math.abs(norm - c) <= 3) return c === -180 ? 180 : c;
+  }
+  return norm;
+}
+
+export function rotatePointAround(
+  pt: SketchPoint,
+  center: SketchPoint,
+  deg: number
+): SketchPoint {
+  const rad = (deg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = pt.x - center.x;
+  const dy = pt.y - center.y;
+  return {
+    x: center.x + dx * cos - dy * sin,
+    y: center.y + dx * sin + dy * cos,
+  };
+}
+
+export function rotateElementAroundCenter(
+  el: SketchElement,
+  center: SketchPoint,
+  deltaDeg: number
+): SketchElement {
+  if ('points' in el) {
+    return {
+      ...el,
+      points: el.points.map((p) => rotatePointAround(p, center, deltaDeg)),
+    };
+  }
+  if ('text' in el) {
+    const nextPt = rotatePointAround({ x: el.x, y: el.y }, center, deltaDeg);
+    return { ...el, x: nextPt.x, y: nextPt.y };
+  }
+  const cx = el.x + el.width / 2;
+  const cy = el.y + el.height / 2;
+  const nextCenter = rotatePointAround({ x: cx, y: cy }, center, deltaDeg);
+  return {
+    ...el,
+    x: nextCenter.x - el.width / 2,
+    y: nextCenter.y - el.height / 2,
+    rotation: normalizeAngleDeg((el.rotation ?? 0) + deltaDeg),
+  };
+}
+
 export function getElementBounds(el: SketchElement): RectBox {
   if ('points' in el) {
     if (el.points.length === 0) return { x: 0, y: 0, w: 0, h: 0 };
@@ -232,11 +293,30 @@ export function getElementBounds(el: SketchElement): RectBox {
       h: Math.max(el.fontSize * 1.3, lines.length * el.fontSize * 1.35),
     };
   }
+  const baseLeft = Math.min(el.x, el.x + el.width);
+  const baseTop = Math.min(el.y, el.y + el.height);
+  const baseW = Math.max(8, Math.abs(el.width));
+  const baseH = Math.max(8, Math.abs(el.height));
+  const rot = el.rotation ?? 0;
+  if (!rot) {
+    return { x: baseLeft, y: baseTop, w: baseW, h: baseH };
+  }
+  const center = { x: baseLeft + baseW / 2, y: baseTop + baseH / 2 };
+  const corners = [
+    rotatePointAround({ x: baseLeft, y: baseTop }, center, rot),
+    rotatePointAround({ x: baseLeft + baseW, y: baseTop }, center, rot),
+    rotatePointAround({ x: baseLeft + baseW, y: baseTop + baseH }, center, rot),
+    rotatePointAround({ x: baseLeft, y: baseTop + baseH }, center, rot),
+  ];
+  const minX = Math.min(...corners.map((c) => c.x));
+  const maxX = Math.max(...corners.map((c) => c.x));
+  const minY = Math.min(...corners.map((c) => c.y));
+  const maxY = Math.max(...corners.map((c) => c.y));
   return {
-    x: Math.min(el.x, el.x + el.width),
-    y: Math.min(el.y, el.y + el.height),
-    w: Math.max(8, Math.abs(el.width)),
-    h: Math.max(8, Math.abs(el.height)),
+    x: minX,
+    y: minY,
+    w: Math.max(8, maxX - minX),
+    h: Math.max(8, maxY - minY),
   };
 }
 
@@ -310,6 +390,8 @@ export function hitTestElement(el: SketchElement, pt: SketchPoint, pad = 10): bo
   }
 
   const threshold = Math.max(pad, el.strokeWidth / 2 + 6);
+  const shapeCenter = { x: el.x + el.width / 2, y: el.y + el.height / 2 };
+  const testPt = el.rotation ? rotatePointAround(pt, shapeCenter, -el.rotation) : pt;
 
   // Lines & arrows: hit only near the stroke segment itself
   if (
@@ -320,20 +402,25 @@ export function hitTestElement(el: SketchElement, pt: SketchPoint, pad = 10): bo
   ) {
     return (
       distPointToSegment(
-        pt,
+        testPt,
         { x: el.x, y: el.y },
         { x: el.x + el.width, y: el.y + el.height }
       ) <= threshold
     );
   }
 
-  const b = getElementBounds(el);
+  const b: RectBox = {
+    x: Math.min(el.x, el.x + el.width),
+    y: Math.min(el.y, el.y + el.height),
+    w: Math.max(8, Math.abs(el.width)),
+    h: Math.max(8, Math.abs(el.height)),
+  };
   // Fast bounding-box reject
   if (
-    pt.x < b.x - threshold ||
-    pt.x > b.x + b.w + threshold ||
-    pt.y < b.y - threshold ||
-    pt.y > b.y + b.h + threshold
+    testPt.x < b.x - threshold ||
+    testPt.x > b.x + b.w + threshold ||
+    testPt.y < b.y - threshold ||
+    testPt.y > b.y + b.h + threshold
   ) {
     return false;
   }
@@ -387,13 +474,13 @@ export function hitTestElement(el: SketchElement, pt: SketchPoint, pad = 10): bo
 
   // Hollow (unfilled) shapes: ONLY hit on the border outline; interior clicks pass through!
   if (!el.fillColor) {
-    return distPointToPolyline(pt, outline, true) <= threshold;
+    return distPointToPolyline(testPt, outline, true) <= threshold;
   }
 
   // Filled shapes: border OR interior
   return (
-    distPointToPolyline(pt, outline, true) <= threshold ||
-    pointInPolygon(pt, outline)
+    distPointToPolyline(testPt, outline, true) <= threshold ||
+    pointInPolygon(testPt, outline)
   );
 }
 
@@ -744,6 +831,13 @@ export function renderSketchElement(
 
   ctx.save();
   ctx.globalAlpha = el.opacity;
+  if (el.rotation) {
+    const cx = el.x + el.width / 2;
+    const cy = el.y + el.height / 2;
+    ctx.translate(cx, cy);
+    ctx.rotate((el.rotation * Math.PI) / 180);
+    ctx.translate(-cx, -cy);
+  }
 
   switch (el.type) {
     case 'rect':

@@ -124,6 +124,16 @@
     cursor: not-allowed;
   }
 
+  /* Prevent iOS Safari forced page auto-zoom when tapping inputs on mobile */
+  @media (max-width: 767px) {
+    input[type="text"],
+    input[type="email"],
+    input[type="password"],
+    input[type="search"] {
+      font-size: 16px;
+    }
+  }
+
   /* R-32: High-contrast visible focus indicator across both themes */
   :focus-visible {
     outline: 2px solid var(--accent);
@@ -663,6 +673,24 @@
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
+}
+
+/* ==================== KATEX MATH EQUATIONS ==================== */
+.huds-editor .katex {
+  font-size: 1.04em;
+  color: var(--text-primary);
+}
+
+.huds-editor .katex-display {
+  margin: 0.25rem 0;
+}
+
+.huds-math-inline .katex {
+  line-height: 1.25;
+}
+
+.huds-math-block .katex {
+  font-size: 1.15em;
 }
 
 /* Respect reduced motion (R-39) */

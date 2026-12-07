@@ -5,6 +5,10 @@ function renderInline(nodes?: ProseMirrorNode[]): string {
   return nodes
     .map((node) => {
       if (node.type === 'hardBreak') return '  \n';
+      if (node.type === 'inlineMath') {
+        const latex = typeof node.attrs?.latex === 'string' ? node.attrs.latex.trim() : '';
+        return latex ? `$${latex}$` : '';
+      }
       if (node.type !== 'text' || !node.text) return '';
       let out = node.text;
       for (const mark of node.marks ?? []) {
@@ -74,6 +78,10 @@ function renderBlocks(nodes?: ProseMirrorNode[], indent = ''): string {
           const lang = String(node.attrs?.language ?? '');
           const code = (node.content ?? []).map((n) => n.text ?? '').join('');
           return `\`\`\`${lang}\n${code}\n\`\`\`\n\n`;
+        }
+        case 'blockMath': {
+          const latex = typeof node.attrs?.latex === 'string' ? node.attrs.latex.trim() : '';
+          return latex ? `$$\n${latex}\n$$\n\n` : '';
         }
         case 'horizontalRule':
           return '---\n\n';

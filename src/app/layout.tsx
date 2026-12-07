@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import { cookies } from 'next/headers';
 import { Cinzel, Comic_Neue, Cormorant_Garamond, Plus_Jakarta_Sans } from 'next/font/google';
 import { ThemeProvider, type ThemeMode } from '@/components/ThemeProvider';
+import 'katex/dist/katex.min.css';
 import './globals.css';
 
 const plusJakarta = Plus_Jakarta_Sans({

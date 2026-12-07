@@ -94,6 +94,7 @@ const SketchElementSchema = z.union([
     y: z.number(),
     width: z.number(),
     height: z.number(),
+    rotation: z.number().min(-360).max(360).optional(),
     fillColor: z.string().max(40).optional(),
     strokeColor: z.string().max(40),
     strokeWidth: z.number().min(0.5).max(40),
@@ -119,30 +120,39 @@ const CanvasTextBoxSchema = z.object({
   id: z.string().min(1).max(80),
   x: z.number(),
   y: z.number(),
-  width: z.number().min(100).max(1400),
+  width: z.number().min(40).max(1400),
   text: z.string().max(20000),
   fontFamily: z.enum(['comic', 'sans']),
-  fontSize: z.number().min(12).max(64),
+  fontSize: z.number().min(10).max(96),
   color: z.string().max(40),
+  zIndex: z.number().int().min(1).max(100).optional(),
+  locked: z.boolean().optional(),
+  rotation: z.number().min(-360).max(360).optional(),
 });
 
 const CanvasImageItemSchema = z.object({
   id: z.string().min(1).max(80),
   x: z.number(),
   y: z.number(),
-  width: z.number().min(60).max(2000),
-  height: z.number().min(40).max(2000),
+  width: z.number().min(40).max(2000),
+  height: z.number().min(32).max(2000),
   src: z.string().min(1).max(8_000_000),
   alt: z.string().max(300),
+  zIndex: z.number().int().min(1).max(100).optional(),
+  locked: z.boolean().optional(),
+  rotation: z.number().min(-360).max(360).optional(),
 });
 
 const CanvasTableItemSchema = z.object({
   id: z.string().min(1).max(80),
   x: z.number(),
   y: z.number(),
-  width: z.number().min(200).max(1400),
+  width: z.number().min(180).max(1400),
   style: z.enum(['comic', 'clean']),
   rows: z.array(z.array(z.string().max(2000)).max(20)).max(50),
+  zIndex: z.number().int().min(1).max(100).optional(),
+  locked: z.boolean().optional(),
+  rotation: z.number().min(-360).max(360).optional(),
 });
 
 const UnifiedNoteDocSchema: z.ZodType<UnifiedNoteDoc> = z.object({
@@ -335,6 +345,13 @@ export function extractDocSignals(doc: NoteContentDoc): {
     }
     if (node.type === 'image') {
       hasImage = true;
+    }
+    if (
+      (node.type === 'inlineMath' || node.type === 'blockMath') &&
+      typeof node.attrs?.latex === 'string' &&
+      node.attrs.latex.trim().length > 0
+    ) {
+      chunks.push(node.attrs.latex.trim());
     }
     if (typeof node.text === 'string' && node.text.length > 0) {
       chunks.push(node.text);

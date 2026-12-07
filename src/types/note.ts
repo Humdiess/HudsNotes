@@ -46,6 +46,7 @@ export type SketchShapeElement = SketchElementBase & {
   y: number;
   width: number;
   height: number;
+  rotation?: number;
   fillColor?: string;
 };
 
@@ -79,6 +80,9 @@ export interface CanvasTextBox {
   fontFamily: 'comic' | 'sans';
   fontSize: number;
   color: string;
+  zIndex?: number;
+  locked?: boolean;
+  rotation?: number;
 }
 
 export interface CanvasImageItem {
@@ -89,6 +93,9 @@ export interface CanvasImageItem {
   height: number;
   src: string;
   alt: string;
+  zIndex?: number;
+  locked?: boolean;
+  rotation?: number;
 }
 
 export interface CanvasTableItem {
@@ -98,6 +105,9 @@ export interface CanvasTableItem {
   width: number;
   style: TableStyle;
   rows: string[][];
+  zIndex?: number;
+  locked?: boolean;
+  rotation?: number;
 }
 
 export interface ProseMirrorNode {
