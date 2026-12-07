@@ -277,7 +277,67 @@ create policy "note_assets_vault_delete" on storage.objects
     and ((select auth.uid()) is not null or (select private.has_vault_access()))
   );
 
--- 5. Enable Supabase Realtime publication for notes & folders (idempotent)
+-- 5. Zero-Config Token-Gated RPCs for Shared Links & Multiplayer Collaboration
+-- Direct table SELECT stays locked to auth.uid() = user_id (anti-enumeration),
+-- while valid 128-bit share_token holders can load/collaborate without vault header mismatch.
+-- Note contents remain AES-256-GCM encrypted in Postgres and are decrypted only by the app server.
+create or replace function public.get_shared_note_by_token(p_token text)
+returns setof public.notes
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select n.*
+  from public.notes n
+  where p_token is not null
+    and char_length(p_token) >= 16
+    and n.share_token = p_token
+    and n.is_trashed = false
+    and n.share_permission in ('view', 'edit')
+  limit 1;
+$$;
+
+create or replace function public.update_shared_note_by_token(
+  p_token text,
+  p_title text,
+  p_content jsonb,
+  p_has_sketch boolean,
+  p_has_image boolean,
+  p_table_style text,
+  p_updated_at timestamptz
+)
+returns setof public.notes
+language sql
+volatile
+security definer
+set search_path = ''
+as $$
+  update public.notes n
+  set
+    title = p_title,
+    content = p_content,
+    plain_text = '',
+    tags = '{}',
+    has_sketch = p_has_sketch,
+    has_image = p_has_image,
+    table_style = p_table_style,
+    updated_at = p_updated_at
+  where p_token is not null
+    and char_length(p_token) >= 16
+    and n.share_token = p_token
+    and n.is_trashed = false
+    and n.share_permission = 'edit'
+  returning n.*;
+$$;
+
+revoke all on function public.get_shared_note_by_token(text) from public;
+grant execute on function public.get_shared_note_by_token(text) to anon, authenticated;
+
+revoke all on function public.update_shared_note_by_token(text, text, jsonb, boolean, boolean, text, timestamptz) from public;
+grant execute on function public.update_shared_note_by_token(text, text, jsonb, boolean, boolean, text, timestamptz) to anon, authenticated;
+
+-- 6. Enable Supabase Realtime publication for notes & folders (idempotent)
 do $$
 begin
   alter publication supabase_realtime add table public.notes;

@@ -605,12 +605,16 @@ export function NotesWorkspace({
   );
 
   const handleCreateNote = useCallback(
-    async (templateId = 'blank') => {
+    async (templateId = 'blank', folderIdOverride?: string | null) => {
       await flushPendingSave();
       const templates = getTemplates();
       const tpl = templates.find((t) => t.id === templateId) ?? templates[0];
       const targetFolderId =
-        activeFolderId && activeFolderId !== 'unfiled' ? activeFolderId : null;
+        folderIdOverride !== undefined
+          ? folderIdOverride
+          : activeFolderId && activeFolderId !== 'unfiled'
+            ? activeFolderId
+            : null;
 
       try {
         const res = await fetch('/api/notes', {
@@ -647,6 +651,7 @@ export function NotesWorkspace({
           fetchFolders(),
           fetchNotes(nextFilter, activeFolderId, searchQuery, activeTag),
         ]);
+        broadcastWorkspaceChange();
       } catch {
         showToast('Gagal membuat catatan baru.', { tone: 'error' });
       }
@@ -654,6 +659,7 @@ export function NotesWorkspace({
     [
       activeFolderId,
       activeTag,
+      broadcastWorkspaceChange,
       fetchFolders,
       fetchNotes,
       filter,
@@ -910,7 +916,9 @@ export function NotesWorkspace({
           requestAnimationFrame(() => mobileMenuTriggerRef.current?.focus());
         }}
         onSelectNote={(id) => void handleSelectNote(id)}
-        onCreateNote={(tpl) => void handleCreateNote(tpl)}
+        onCreateNote={(tpl, folderIdOverride) =>
+          void handleCreateNote(tpl, folderIdOverride)
+        }
         onSelectFolder={(folderId) => {
           setActiveFolderId(folderId);
           if (filter === 'trash') setFilter('all');

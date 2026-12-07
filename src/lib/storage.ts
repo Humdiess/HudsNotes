@@ -994,6 +994,17 @@ export async function getNoteByShareToken(
 ): Promise<NoteRecord | null> {
   const supabase = await getSupabaseClient();
   if (supabase) {
+    // 1) Prefer token-gated RPC (zero-config across any browser/incognito/account!)
+    const rpcRes = await supabase.rpc('get_shared_note_by_token', {
+      p_token: token,
+    });
+    if (!rpcRes.error && Array.isArray(rpcRes.data)) {
+      const row = rpcRes.data[0] as SupabaseNoteRow | undefined;
+      if (!row) return null;
+      return mapSupabaseNote(row, row.user_id || 'shared');
+    }
+
+    // 2) Fallback to direct RLS policy if RPC hasn't been created yet
     const { data, error } = await supabase
       .from('notes')
       .select('*')
@@ -1052,6 +1063,22 @@ export async function updateSharedNoteByToken(
       ownerId
     );
 
+    // 1) Prefer token-gated RPC (works for guests & other accounts regardless of vault header)
+    const rpcRes = await supabase.rpc('update_shared_note_by_token', {
+      p_token: token,
+      p_title: encTitle,
+      p_content: encBundle,
+      p_has_sketch: signals.hasSketch,
+      p_has_image: signals.hasImage,
+      p_table_style: nextTableStyle,
+      p_updated_at: now,
+    });
+    if (!rpcRes.error && Array.isArray(rpcRes.data)) {
+      const row = rpcRes.data[0] as SupabaseNoteRow | undefined;
+      return row ? mapSupabaseNote(row, ownerId) : null;
+    }
+
+    // 2) Fallback to direct RLS update
     const { data, error } = await supabase
       .from('notes')
       .update({

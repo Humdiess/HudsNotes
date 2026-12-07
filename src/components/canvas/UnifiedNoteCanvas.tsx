@@ -1614,34 +1614,54 @@ export function UnifiedNoteCanvas({
     </>
   ) : null;
 
+  const secondaryDividerClass = isToolbarVertical
+    ? 'w-6 h-px bg-[var(--border-subtle)] shrink-0 my-0.5'
+    : 'h-4 w-px bg-[var(--border-subtle)] shrink-0';
+
   const secondaryStripNode = hasSecondaryStrip ? (
     <>
       {activeInkTool && (
         <div
           role="toolbar"
           aria-label="Pengaturan alat aktif"
-          className="pointer-events-auto max-w-full overflow-x-auto rounded-[13px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-float)] px-2.5 py-1.5 flex items-center gap-2"
+          aria-orientation={isToolbarVertical ? 'vertical' : 'horizontal'}
+          className={`pointer-events-auto bg-[var(--bg-elevated)] flex items-center ${
+            isToolbarVertical
+              ? isToolbarPinned
+                ? 'flex-col h-full w-[54px] overflow-y-auto py-2 px-1 gap-1.5 justify-start sm:justify-center'
+                : 'flex-col max-h-full w-[54px] overflow-y-auto rounded-[13px] border border-[var(--border-subtle)] shadow-[var(--shadow-float)] py-2 px-1 gap-1.5'
+              : isToolbarPinned
+                ? 'flex-row w-full max-w-full overflow-x-auto px-2.5 py-1.5 gap-2 justify-start sm:justify-center'
+                : 'flex-row max-w-full overflow-x-auto rounded-[13px] border border-[var(--border-subtle)] shadow-[var(--shadow-float)] px-2.5 py-1.5 gap-2'
+          }`}
         >
           {mode === 'freehand' && (
             <>
-              <div className="flex items-center gap-0.5" role="group" aria-label="Jenis pena">
+              <div
+                className={`flex items-center gap-0.5 ${isToolbarVertical ? 'flex-col w-full' : ''}`}
+                role="group"
+                aria-label="Jenis pena"
+              >
                 {PEN_PRESETS.map((p) => (
                   <button
                     key={p.id}
                     type="button"
                     aria-pressed={penPreset === p.id}
+                    title={p.label}
                     onClick={() => setPenPreset(p.id)}
-                    className={`px-2 h-7 rounded-[7px] text-xs font-medium transition-colors ${
+                    className={`rounded-[7px] font-medium transition-colors shrink-0 ${
+                      isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'px-2 h-7 text-xs'
+                    } ${
                       penPreset === p.id
                         ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
                         : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                     }`}
                   >
-                    {p.label}
+                    {isToolbarVertical ? p.label.slice(0, 4) : p.label}
                   </button>
                 ))}
               </div>
-              <span aria-hidden="true" className="h-4 w-px bg-[var(--border-subtle)] shrink-0" />
+              <span aria-hidden="true" className={secondaryDividerClass} />
             </>
           )}
 
@@ -1650,49 +1670,73 @@ export function UnifiedNoteCanvas({
               <button
                 type="button"
                 onClick={cycleStabilizer}
-                title="Stabilizer coretan otomatis agar garis lebih halus (tahan Shift untuk garis lurus)"
-                className={`px-2 h-7 rounded-[7px] text-xs font-medium border transition-colors shrink-0 ${
+                title={`Stabilizer: ${STABILIZER_LABELS[stabilizer]} (klik untuk ubah, tahan Shift untuk garis lurus)`}
+                className={`rounded-[7px] font-medium border transition-colors shrink-0 ${
+                  isToolbarVertical ? 'w-11 py-1 px-0.5 text-[10px] leading-tight text-center' : 'px-2 h-7 text-xs'
+                } ${
                   stabilizer !== 'off'
                     ? 'bg-[var(--accent-soft)] border-[var(--accent)]/40 text-[var(--accent)] font-semibold'
                     : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
-                Stabil: {STABILIZER_LABELS[stabilizer]}
+                {isToolbarVertical ? (
+                  <>
+                    <span className="block text-[9px] opacity-75">Stb</span>
+                    <span>{STABILIZER_LABELS[stabilizer]}</span>
+                  </>
+                ) : (
+                  `Stabil: ${STABILIZER_LABELS[stabilizer]}`
+                )}
               </button>
-              <span aria-hidden="true" className="h-4 w-px bg-[var(--border-subtle)] shrink-0" />
+              <span aria-hidden="true" className={secondaryDividerClass} />
             </>
           )}
 
           {mode === 'eraser' && (
             <>
-              <div className="flex items-center gap-0.5" role="group" aria-label="Mode penghapus">
+              <div
+                className={`flex items-center gap-0.5 ${isToolbarVertical ? 'flex-col w-full' : ''}`}
+                role="group"
+                aria-label="Mode penghapus"
+              >
                 <button
                   type="button"
                   aria-pressed={eraserMode === 'partial'}
+                  title="Hapus sebagian coretan"
                   onClick={() => setEraserMode('partial')}
-                  className={`px-2.5 h-7 rounded-[7px] text-xs font-medium transition-colors ${
+                  className={`rounded-[7px] font-medium transition-colors shrink-0 ${
+                    isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'px-2.5 h-7 text-xs'
+                  } ${
                     eraserMode === 'partial'
                       ? 'bg-[var(--accent)] text-[var(--text-on-accent)] font-semibold'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                   }`}
                 >
-                  Sebagian
+                  {isToolbarVertical ? 'Sebag.' : 'Sebagian'}
                 </button>
                 <button
                   type="button"
                   aria-pressed={eraserMode === 'stroke'}
+                  title="Hapus seluruh goresan sekaligus"
                   onClick={() => setEraserMode('stroke')}
-                  className={`px-2.5 h-7 rounded-[7px] text-xs font-medium transition-colors ${
+                  className={`rounded-[7px] font-medium transition-colors shrink-0 ${
+                    isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'px-2.5 h-7 text-xs'
+                  } ${
                     eraserMode === 'stroke'
                       ? 'bg-[var(--accent)] text-[var(--text-on-accent)] font-semibold'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                   }`}
                 >
-                  Seluruh
+                  {isToolbarVertical ? 'Penuh' : 'Seluruh'}
                 </button>
               </div>
-              <span aria-hidden="true" className="h-4 w-px bg-[var(--border-subtle)] shrink-0" />
-              <label className="inline-flex items-center gap-2 shrink-0" title="Ukuran penghapus">
+              <span aria-hidden="true" className={secondaryDividerClass} />
+              <label
+                className={`inline-flex items-center shrink-0 ${
+                  isToolbarVertical ? 'flex-col gap-1.5 py-0.5' : 'gap-2'
+                }`}
+                title="Ukuran penghapus"
+              >
                 <span
                   aria-hidden="true"
                   className="rounded-full border border-[var(--danger)] bg-[var(--danger)]/20 shrink-0"
@@ -1709,24 +1753,44 @@ export function UnifiedNoteCanvas({
                   value={eraserRadius}
                   aria-label="Ukuran penghapus"
                   onChange={(e) => setEraserRadius(Number(e.target.value))}
-                  className="w-24 sm:w-28 h-1.5 accent-[var(--accent)]"
+                  style={
+                    isToolbarVertical
+                      ? { writingMode: 'vertical-lr', direction: 'rtl' }
+                      : undefined
+                  }
+                  className={
+                    isToolbarVertical
+                      ? 'h-24 w-4 accent-[var(--accent)] cursor-pointer'
+                      : 'w-24 sm:w-28 h-1.5 accent-[var(--accent)]'
+                  }
                 />
-                <span className="text-[11px] font-medium text-[var(--text-secondary)] tabular-nums w-8">
+                <span
+                  className={`font-medium text-[var(--text-secondary)] tabular-nums ${
+                    isToolbarVertical ? 'text-[10px] text-center' : 'text-[11px] w-8'
+                  }`}
+                >
                   {eraserRadius}px
                 </span>
               </label>
-              <span aria-hidden="true" className="h-4 w-px bg-[var(--border-subtle)] shrink-0" />
+              <span aria-hidden="true" className={secondaryDividerClass} />
             </>
           )}
 
           {mode === 'select' && (
             <>
-              <div className="flex items-center gap-0.5" role="group" aria-label="Mode seleksi">
+              <div
+                className={`flex items-center gap-0.5 ${isToolbarVertical ? 'flex-col w-full' : ''}`}
+                role="group"
+                aria-label="Mode seleksi"
+              >
                 <button
                   type="button"
                   aria-pressed={selectMode === 'lasso'}
+                  title="Seleksi Lasso bebas"
                   onClick={() => setSelectMode('lasso')}
-                  className={`px-2.5 h-7 rounded-[7px] text-xs font-medium transition-colors ${
+                  className={`rounded-[7px] font-medium transition-colors shrink-0 ${
+                    isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'px-2.5 h-7 text-xs'
+                  } ${
                     selectMode === 'lasso'
                       ? 'bg-[var(--accent)] text-[var(--text-on-accent)] font-semibold'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
@@ -1737,8 +1801,11 @@ export function UnifiedNoteCanvas({
                 <button
                   type="button"
                   aria-pressed={selectMode === 'box'}
+                  title="Seleksi Kotak"
                   onClick={() => setSelectMode('box')}
-                  className={`px-2.5 h-7 rounded-[7px] text-xs font-medium transition-colors ${
+                  className={`rounded-[7px] font-medium transition-colors shrink-0 ${
+                    isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'px-2.5 h-7 text-xs'
+                  } ${
                     selectMode === 'box'
                       ? 'bg-[var(--accent)] text-[var(--text-on-accent)] font-semibold'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
@@ -1750,17 +1817,25 @@ export function UnifiedNoteCanvas({
               <button
                 type="button"
                 onClick={handleSelectAllObjects}
-                className="px-2 h-7 rounded-[7px] text-xs font-medium border border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
+                aria-label="Pilih semua"
+                title="Pilih semua objek (Ctrl+A)"
+                className={`rounded-[7px] font-medium border border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0 ${
+                  isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'px-2 h-7 text-xs'
+                }`}
               >
-                Pilih semua
+                {isToolbarVertical ? 'Semua' : 'Pilih semua'}
               </button>
-              <span aria-hidden="true" className="h-4 w-px bg-[var(--border-subtle)] shrink-0" />
+              <span aria-hidden="true" className={secondaryDividerClass} />
             </>
           )}
 
           {mode !== 'eraser' && (
             <>
-              <div className="flex items-center gap-1" role="group" aria-label="Warna cepat">
+              <div
+                className={`flex items-center gap-1 ${isToolbarVertical ? 'flex-col' : ''}`}
+                role="group"
+                aria-label="Warna cepat"
+              >
                 {QUICK_INK_COLORS.map((swatch) => {
                   const active = strokeColor === swatch.id;
                   const hex = theme === 'dark' ? swatch.dark : swatch.light;
@@ -1777,7 +1852,7 @@ export function UnifiedNoteCanvas({
                           handleRecolorSelection(swatch.id);
                         }
                       }}
-                      className={`w-6 h-6 rounded-full inline-flex items-center justify-center transition-transform ${
+                      className={`w-6 h-6 rounded-full inline-flex items-center justify-center transition-transform shrink-0 ${
                         active
                           ? 'ring-2 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--bg-elevated)] scale-110'
                           : 'hover:scale-105'
@@ -1801,7 +1876,9 @@ export function UnifiedNoteCanvas({
                     setShowLayoutMenu(false);
                     setShowColorPopover((prev) => !prev);
                   }}
-                  className={`h-7 px-2 rounded-full inline-flex items-center gap-1 text-[11px] font-semibold border transition-colors shrink-0 ${
+                  className={`rounded-full inline-flex items-center justify-center gap-1 text-[11px] font-semibold border transition-colors shrink-0 ${
+                    isToolbarVertical ? 'w-7 h-7 p-0' : 'h-7 px-2'
+                  } ${
                     showColorPopover
                       ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                       : 'border-[var(--border-control)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -1811,17 +1888,22 @@ export function UnifiedNoteCanvas({
                     className="w-3 h-3 rounded-full border border-black/15"
                     style={{ backgroundColor: resolvedCurrentColor }}
                   />
-                  <PlusIcon size={11} />
+                  {!isToolbarVertical && <PlusIcon size={11} />}
                 </button>
               </div>
-              <span aria-hidden="true" className="h-4 w-px bg-[var(--border-subtle)] shrink-0" />
+              <span aria-hidden="true" className={secondaryDividerClass} />
             </>
           )}
 
           {mode !== 'eraser' &&
             (mode !== 'select' || selection.strokeIds.length > 0) && (
               <>
-                <label className="inline-flex items-center gap-2 shrink-0" title="Ketebalan goresan">
+                <label
+                  className={`inline-flex items-center shrink-0 ${
+                    isToolbarVertical ? 'flex-col gap-1.5 py-0.5' : 'gap-2'
+                  }`}
+                  title="Ketebalan goresan"
+                >
                   <span
                     aria-hidden="true"
                     className="rounded-full shrink-0 border border-black/15"
@@ -1845,28 +1927,43 @@ export function UnifiedNoteCanvas({
                         handleRestyleSelectedWidth(val);
                       }
                     }}
-                    className="w-24 sm:w-28 h-1.5 accent-[var(--accent)]"
+                    style={
+                      isToolbarVertical
+                        ? { writingMode: 'vertical-lr', direction: 'rtl' }
+                        : undefined
+                    }
+                    className={
+                      isToolbarVertical
+                        ? 'h-24 w-4 accent-[var(--accent)] cursor-pointer'
+                        : 'w-24 sm:w-28 h-1.5 accent-[var(--accent)]'
+                    }
                   />
-                  <span className="text-[11px] font-medium text-[var(--text-secondary)] tabular-nums w-8">
+                  <span
+                    className={`font-medium text-[var(--text-secondary)] tabular-nums ${
+                      isToolbarVertical ? 'text-[10px] text-center' : 'text-[11px] w-8'
+                    }`}
+                  >
                     {strokeWidth}px
                   </span>
                 </label>
 
                 {mode === 'select' && selection.strokeIds.length > 0 && (
                   <>
-                    <span aria-hidden="true" className="h-4 w-px bg-[var(--border-subtle)] shrink-0" />
+                    <span aria-hidden="true" className={secondaryDividerClass} />
                     <button
                       type="button"
                       onClick={handleToggleSelectedFill}
                       aria-pressed={shapeFilled}
                       title="Isi warna shape yang dipilih"
-                      className={`px-2 h-7 rounded-[7px] text-xs font-medium border transition-colors shrink-0 ${
+                      className={`rounded-[7px] font-medium border transition-colors shrink-0 ${
+                        isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'px-2 h-7 text-xs'
+                      } ${
                         shapeFilled
                           ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)] font-semibold'
                           : 'border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                       }`}
                     >
-                      Isi: {shapeFilled ? 'Berwarna' : 'Polos'}
+                      {isToolbarVertical ? (shapeFilled ? 'Isi' : 'Polos') : `Isi: ${shapeFilled ? 'Berwarna' : 'Polos'}`}
                     </button>
                   </>
                 )}
@@ -1874,7 +1971,7 @@ export function UnifiedNoteCanvas({
                 {(isShapeTool(mode) ||
                   (mode === 'select' && selection.strokeIds.length > 0)) && (
                   <>
-                    <span aria-hidden="true" className="h-4 w-px bg-[var(--border-subtle)] shrink-0" />
+                    <span aria-hidden="true" className={secondaryDividerClass} />
                     <button
                       type="button"
                       onClick={() =>
@@ -1884,14 +1981,16 @@ export function UnifiedNoteCanvas({
                         }))
                       }
                       title="Ubah gaya Excalidraw sketsa atau rapi"
-                      className="px-2 h-7 rounded-[7px] text-xs font-bold border border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] font-comic-note shrink-0"
+                      className={`rounded-[7px] font-bold border border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] font-comic-note shrink-0 ${
+                        isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'px-2 h-7 text-xs'
+                      }`}
                     >
                       {unified.renderStyle === 'sketch' ? 'Sketsa' : 'Rapi'}
                     </button>
                   </>
                 )}
 
-                <span aria-hidden="true" className="h-4 w-px bg-[var(--border-subtle)] shrink-0" />
+                <span aria-hidden="true" className={secondaryDividerClass} />
               </>
             )}
 
@@ -1922,14 +2021,23 @@ export function UnifiedNoteCanvas({
         <div
           role="toolbar"
           aria-label="Format teks"
-          className={`pointer-events-auto max-w-full overflow-x-auto bg-[var(--bg-elevated)] px-2.5 py-1.5 flex items-center gap-1 ${
-            isToolbarPinned
-              ? 'w-full justify-start sm:justify-center'
-              : 'rounded-[13px] border border-[var(--border-subtle)] shadow-[var(--shadow-float)]'
+          aria-orientation={isToolbarVertical ? 'vertical' : 'horizontal'}
+          className={`pointer-events-auto bg-[var(--bg-elevated)] flex items-center ${
+            isToolbarVertical
+              ? isToolbarPinned
+                ? 'flex-col h-full w-[54px] overflow-y-auto py-2 px-1 gap-1 justify-start sm:justify-center'
+                : 'flex-col max-h-full w-[54px] overflow-y-auto rounded-[13px] border border-[var(--border-subtle)] shadow-[var(--shadow-float)] py-2 px-1 gap-1'
+              : isToolbarPinned
+                ? 'flex-row w-full max-w-full overflow-x-auto px-2.5 py-1.5 gap-1 justify-start sm:justify-center'
+                : 'flex-row max-w-full overflow-x-auto rounded-[13px] border border-[var(--border-subtle)] shadow-[var(--shadow-float)] px-2.5 py-1.5 gap-1'
           }`}
         >
           {/* Font Selector for Normal Typing Mode */}
-          <div className="flex items-center gap-0.5 shrink-0" role="group" aria-label="Pilih jenis font">
+          <div
+            className={`flex items-center gap-0.5 shrink-0 ${isToolbarVertical ? 'flex-col w-full' : ''}`}
+            role="group"
+            aria-label="Pilih jenis font"
+          >
             {NOTE_FONT_OPTIONS.map((font) => {
               const currentAttr = editor.getAttributes('fontFamilyMark')?.fontFamily as
                 | string
@@ -1952,7 +2060,9 @@ export function UnifiedNoteCanvas({
                   }}
                   style={{ fontFamily: font.cssValue }}
                   title={`Font ${font.label}`}
-                  className={`h-7 px-2 rounded-[7px] text-xs font-medium transition-colors ${
+                  className={`rounded-[7px] font-medium transition-colors shrink-0 ${
+                    isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'h-7 px-2 text-xs'
+                  } ${
                     isSelected
                       ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -1964,10 +2074,14 @@ export function UnifiedNoteCanvas({
             })}
           </div>
 
-          <span aria-hidden="true" className="h-4 w-px bg-[var(--border-subtle)] shrink-0 mx-0.5" />
+          <span aria-hidden="true" className={secondaryDividerClass} />
 
           {/* Multi-Color Text Stabilo (Highlighter) for Normal Typing Mode */}
-          <div className="flex items-center gap-1 shrink-0" role="group" aria-label="Stabilo warna teks">
+          <div
+            className={`flex items-center gap-1 shrink-0 ${isToolbarVertical ? 'flex-col' : ''}`}
+            role="group"
+            aria-label="Stabilo warna teks"
+          >
             {TEXT_HIGHLIGHT_SWATCHES.map((swatch) => {
               const isActive = editor.isActive('highlight', { color: swatch.color });
               return (
@@ -1984,7 +2098,7 @@ export function UnifiedNoteCanvas({
                       .toggleHighlight({ color: swatch.color })
                       .run()
                   }
-                  className={`w-6 h-6 rounded-full inline-flex items-center justify-center transition-transform ${
+                  className={`w-6 h-6 rounded-full inline-flex items-center justify-center transition-transform shrink-0 ${
                     isActive
                       ? 'ring-2 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--bg-elevated)] scale-110'
                       : 'hover:scale-105'
@@ -2002,13 +2116,15 @@ export function UnifiedNoteCanvas({
               onClick={() => editor.chain().focus().unsetHighlight().run()}
               aria-label="Hapus stabilo teks"
               title="Hapus stabilo pada teks terpilih"
-              className="h-6 px-1.5 rounded-[6px] text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className={`rounded-[6px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] shrink-0 ${
+                isToolbarVertical ? 'w-11 h-6 text-[10px]' : 'h-6 px-1.5 text-[11px]'
+              }`}
             >
               Polos
             </button>
           </div>
 
-          <span aria-hidden="true" className="h-4 w-px bg-[var(--border-subtle)] shrink-0 mx-0.5" />
+          <span aria-hidden="true" className={secondaryDividerClass} />
 
           <button
             type="button"
@@ -2874,10 +2990,15 @@ export function UnifiedNoteCanvas({
           data-print-expand="true"
           className="flex-1 min-h-0 relative flex flex-row overflow-hidden"
         >
-          {/* Fixed LEFT Toolbar */}
+          {/* Fixed LEFT Toolbar (+ matching IN-FLOW Vertical Secondary Rail!) */}
           {!readOnly && isToolbarPinned && toolbarLayout.dock === 'left' && (
-            <div data-print-hide="true" className="shrink-0 h-full">
+            <div data-print-hide="true" className="shrink-0 h-full flex flex-row">
               {mainToolbarNode}
+              {hasSecondaryStrip && (
+                <div className="h-full border-r border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                  {secondaryStripNode}
+                </div>
+              )}
             </div>
           )}
 
@@ -2886,19 +3007,6 @@ export function UnifiedNoteCanvas({
             data-print-expand="true"
             className="flex-1 min-w-0 min-h-0 relative flex flex-col overflow-hidden"
           >
-            {/* IN-FLOW Secondary Strip when Fixed LEFT or RIGHT so it never covers sheet content */}
-            {!readOnly &&
-              isToolbarPinned &&
-              (toolbarLayout.dock === 'left' || toolbarLayout.dock === 'right') &&
-              hasSecondaryStrip && (
-                <div
-                  data-print-hide="true"
-                  className="shrink-0 w-full border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex justify-center"
-                >
-                  {secondaryStripNode}
-                </div>
-              )}
-
             {/* ONE UNIFIED SCROLLABLE SAMSUNG-NOTES SHEET */}
             <main
               ref={scrollRef}
@@ -2917,9 +3025,13 @@ export function UnifiedNoteCanvas({
                     ? 'pt-28 pb-20 px-3 sm:px-6 lg:px-10'
                     : 'pt-20 pb-20 px-3 sm:px-6 lg:px-10'
                   : !isToolbarPinned && toolbarLayout.dock === 'left'
-                    ? 'pt-5 pb-28 pl-16 pr-3 sm:pr-6 lg:pr-10'
+                    ? hasSecondaryStrip
+                      ? 'pt-5 pb-28 pl-32 pr-3 sm:pr-6 lg:pr-10'
+                      : 'pt-5 pb-28 pl-16 pr-3 sm:pr-6 lg:pr-10'
                     : !isToolbarPinned && toolbarLayout.dock === 'right'
-                      ? 'pt-5 pb-28 pl-3 sm:pl-6 lg:pl-10 pr-16'
+                      ? hasSecondaryStrip
+                        ? 'pt-5 pb-28 pl-3 sm:pl-6 lg:pl-10 pr-32'
+                        : 'pt-5 pb-28 pl-3 sm:pl-6 lg:pl-10 pr-16'
                       : 'px-3 sm:px-6 lg:px-10 pt-5 pb-40'
               }`}
               style={
@@ -3174,9 +3286,14 @@ export function UnifiedNoteCanvas({
             )}
           </div>
 
-          {/* Fixed RIGHT Toolbar */}
+          {/* Fixed RIGHT Toolbar (+ matching IN-FLOW Vertical Secondary Rail!) */}
           {!readOnly && isToolbarPinned && toolbarLayout.dock === 'right' && (
-            <div data-print-hide="true" className="shrink-0 h-full">
+            <div data-print-hide="true" className="shrink-0 h-full flex flex-row">
+              {hasSecondaryStrip && (
+                <div className="h-full border-l border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                  {secondaryStripNode}
+                </div>
+              )}
               {mainToolbarNode}
             </div>
           )}
@@ -3230,9 +3347,9 @@ export function UnifiedNoteCanvas({
             {toolbarLayout.dock === 'left' && (
               <div className="pointer-events-none absolute left-3 inset-y-3 z-[50] flex flex-row items-center gap-2 max-w-[calc(100%-24px)]">
                 {mainToolbarNode}
-                {(hasSecondaryStrip || hasPopoverOpen) && (
-                  <div className="flex flex-col items-start gap-2 max-w-[calc(100vw-92px)]">
-                    {secondaryStripNode}
+                {hasSecondaryStrip && secondaryStripNode}
+                {hasPopoverOpen && (
+                  <div className="flex flex-col items-start gap-2">
                     {popoverNodes}
                   </div>
                 )}
@@ -3242,9 +3359,9 @@ export function UnifiedNoteCanvas({
             {toolbarLayout.dock === 'right' && (
               <div className="pointer-events-none absolute right-3 inset-y-3 z-[50] flex flex-row-reverse items-center gap-2 max-w-[calc(100%-24px)]">
                 {mainToolbarNode}
-                {(hasSecondaryStrip || hasPopoverOpen) && (
-                  <div className="flex flex-col items-end gap-2 max-w-[calc(100vw-92px)]">
-                    {secondaryStripNode}
+                {hasSecondaryStrip && secondaryStripNode}
+                {hasPopoverOpen && (
+                  <div className="flex flex-col items-end gap-2">
                     {popoverNodes}
                   </div>
                 )}
@@ -3262,6 +3379,17 @@ export function UnifiedNoteCanvas({
                 >
                   <div className="relative">
                     {mainToolbarNode}
+                    {isToolbarVertical && hasSecondaryStrip && (
+                      <div
+                        className={`pointer-events-none absolute top-0 max-h-full z-[49] ${
+                          floatingToolbarPos.x > workspaceSize.width / 2
+                            ? 'right-[calc(100%+8px)]'
+                            : 'left-[calc(100%+8px)]'
+                        }`}
+                      >
+                        {secondaryStripNode}
+                      </div>
+                    )}
                     {hasPopoverOpen && (
                       <div
                         className={`pointer-events-none absolute z-[55] ${
@@ -3280,7 +3408,7 @@ export function UnifiedNoteCanvas({
                   </div>
                 </div>
 
-                {hasSecondaryStrip && (
+                {!isToolbarVertical && hasSecondaryStrip && (
                   <div
                     className={`pointer-events-none absolute inset-x-0 z-[48] flex justify-center px-3 ${
                       floatingToolbarPos.y > workspaceSize.height * 0.55

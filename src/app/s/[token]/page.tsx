@@ -33,7 +33,13 @@ export default async function SharedNotePage({ params }: SharedPageProps) {
   }
 
   const [note, currentUser] = await Promise.all([
-    getNoteByShareToken(token).catch(() => null),
+    getNoteByShareToken(token).catch((err) => {
+      console.error(
+        '[HudsNotes] Shared page load error:',
+        err instanceof Error ? err.message : 'unknown'
+      );
+      return null;
+    }),
     getCurrentUser(),
   ]);
 
