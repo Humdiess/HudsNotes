@@ -126,14 +126,20 @@ export function NotesWorkspace({
     }
   }, [onLocked]);
 
+  const lastVisibleSyncRef = useRef<number>(0);
+
   const fetchNotes = useCallback(
     async (
       nextFilter: SidebarFilter = filter,
       nextFolderId: string = activeFolderId,
       nextQ: string = searchQuery,
-      nextTag: string = activeTag
+      nextTag: string = activeTag,
+      options?: { silent?: boolean }
     ) => {
-      setIsLoadingList(true);
+      const silent = Boolean(options?.silent);
+      if (!silent) {
+        setIsLoadingList(true);
+      }
       setListError(null);
       try {
         const params = new URLSearchParams({
@@ -152,17 +158,23 @@ export function NotesWorkspace({
           error?: { message?: string };
         };
         if (!res.ok) {
-          setListError(
-            payload.error?.message || 'Gagal memuat daftar catatan.'
-          );
+          if (!silent) {
+            setListError(
+              payload.error?.message || 'Gagal memuat daftar catatan.'
+            );
+          }
           return;
         }
         setNotes(payload.data);
         setStorageMode(payload.storageMode);
       } catch {
-        setListError('Tidak dapat terhubung ke server.');
+        if (!silent) {
+          setListError('Tidak dapat terhubung ke server.');
+        }
       } finally {
-        setIsLoadingList(false);
+        if (!silent) {
+          setIsLoadingList(false);
+        }
       }
     },
     [activeFolderId, activeTag, filter, onLocked, searchQuery]
@@ -233,25 +245,27 @@ export function NotesWorkspace({
     },
     onRemoteRefetchNote: (targetId) => {
       void refetchActiveNote(targetId);
-      void fetchNotes();
+      void fetchNotes(filter, activeFolderId, searchQuery, activeTag, { silent: true });
     },
     onRemoteWorkspaceChange: () => {
       void fetchFolders();
-      void fetchNotes();
+      void fetchNotes(filter, activeFolderId, searchQuery, activeTag, { silent: true });
     },
   });
 
-  // Catch-up sync when switching back to this browser tab / waking phone
+  // Silent catch-up sync when returning to this tab (never flashes sidebar skeleton!)
   useEffect(() => {
     function onVisible() {
-      if (document.visibilityState === 'visible') {
-        void fetchFolders();
-        void fetchNotes();
-      }
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastVisibleSyncRef.current < 4000) return;
+      lastVisibleSyncRef.current = now;
+      void fetchFolders();
+      void fetchNotes(filter, activeFolderId, searchQuery, activeTag, { silent: true });
     }
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [fetchFolders, fetchNotes]);
+  }, [activeFolderId, activeTag, fetchFolders, fetchNotes, filter, searchQuery]);
 
   const firstRenderRef = useRef(true);
   useEffect(() => {
@@ -260,7 +274,7 @@ export function NotesWorkspace({
       return;
     }
     const timer = setTimeout(() => {
-      void fetchNotes(filter, activeFolderId, searchQuery, activeTag);
+      void fetchNotes(filter, activeFolderId, searchQuery, activeTag, { silent: true });
     }, searchQuery ? 220 : 0);
     return () => clearTimeout(timer);
   }, [activeFolderId, activeTag, fetchNotes, filter, searchQuery]);

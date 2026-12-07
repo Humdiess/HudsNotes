@@ -673,7 +673,7 @@ export function ToolbarDragHandle({
       onDoubleClick={handleDoubleClick}
       aria-label="Pindahkan atau atur posisi toolbar"
       aria-expanded={isMenuOpen}
-      title={`Seret untuk pindah toolbar (kiri/kanan/atas/bawah/bebas) · Klik untuk menu posisi · Klik 2x untuk putar (${layout.orientation === 'vertical' ? 'Vertikal' : 'Horizontal'})`}
+      data-tip={`Seret pindah toolbar · Klik menu posisi · Klik 2x putar (${layout.orientation === 'vertical' ? 'Vertikal' : 'Horizontal'})`}
       style={{ touchAction: 'none' }}
       className={`inline-flex items-center justify-center rounded-[10px] shrink-0 transition-colors select-none ${
         isVertical ? 'w-[38px] h-[30px]' : 'w-[30px] h-[38px]'

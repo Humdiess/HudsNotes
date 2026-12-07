@@ -1,23 +1,49 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CanvasTableItem } from '@/types/note';
-import { CloseIcon, GripIcon } from '@/components/icons/Icons';
+import { CloseIcon, CopyIcon, GripIcon } from '@/components/icons/Icons';
 
 interface FloatingTableItemProps {
   item: CanvasTableItem;
   isInteractive: boolean;
+  zoom?: number;
   onChange: (next: CanvasTableItem) => void;
+  onDuplicate?: (item: CanvasTableItem) => void;
   onDelete: (id: string) => void;
 }
 
 export function FloatingTableItem({
   item,
   isInteractive,
+  zoom = 1,
   onChange,
+  onDuplicate,
   onDelete,
 }: FloatingTableItemProps) {
-  const [focused, setFocused] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [selected, setSelected] = useState(false);
+  const [liveWidth, setLiveWidth] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!selected) return;
+    function onOutsideDown(e: PointerEvent) {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setSelected(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setSelected(false);
+      }
+    }
+    window.addEventListener('pointerdown', onOutsideDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onOutsideDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [selected]);
 
   function startDrag(e: React.PointerEvent<HTMLButtonElement>) {
     if (!isInteractive) return;
@@ -27,42 +53,59 @@ export function FloatingTableItem({
     const startY = e.clientY;
     const origX = item.x;
     const origY = item.y;
-    setFocused(true);
+    const scale = zoom > 0 ? zoom : 1;
+    setSelected(true);
 
     function onMove(ev: PointerEvent) {
       onChange({
         ...item,
-        x: Math.max(8, Math.round(origX + (ev.clientX - startX))),
-        y: Math.max(8, Math.round(origY + (ev.clientY - startY))),
+        x: Math.max(8, Math.round(origX + (ev.clientX - startX) / scale)),
+        y: Math.max(8, Math.round(origY + (ev.clientY - startY) / scale)),
       });
     }
     function onUp() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     }
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }
 
-  function startResize(e: React.PointerEvent<HTMLButtonElement>) {
+  function startResize(side: 'e' | 'w', e: React.PointerEvent<HTMLButtonElement>) {
     if (!isInteractive) return;
     e.preventDefault();
     e.stopPropagation();
+    setSelected(true);
     const startX = e.clientX;
     const origW = item.width;
+    const origX = item.x;
+    const scale = zoom > 0 ? zoom : 1;
+    setLiveWidth(Math.round(origW));
 
     function onMove(ev: PointerEvent) {
-      onChange({
-        ...item,
-        width: Math.min(820, Math.max(240, Math.round(origW + (ev.clientX - startX)))),
-      });
+      const dx = (ev.clientX - startX) / scale;
+      if (side === 'e') {
+        const nextW = Math.min(840, Math.max(220, Math.round(origW + dx)));
+        setLiveWidth(nextW);
+        onChange({ ...item, width: nextW });
+      } else {
+        const nextW = Math.min(840, Math.max(220, Math.round(origW - dx)));
+        const nextX = Math.max(8, Math.round(origX + (origW - nextW)));
+        setLiveWidth(nextW);
+        onChange({ ...item, x: nextX, width: nextW });
+      }
     }
     function onUp() {
+      setLiveWidth(null);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     }
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }
 
   function updateCell(rIdx: number, cIdx: number, value: string) {
@@ -102,40 +145,46 @@ export function FloatingTableItem({
   }
 
   const isComic = item.style === 'comic';
+  const showControls = isInteractive && selected;
 
   return (
     <div
+      ref={containerRef}
       style={{
         left: `${item.x}px`,
         top: `${item.y}px`,
         width: `${item.width}px`,
         maxWidth: 'calc(100% - 16px)',
       }}
-      className={`absolute z-15 group ${
+      className={`absolute z-15 rounded-[12px] ${
         isInteractive ? 'pointer-events-auto' : 'pointer-events-none'
-      }`}
-      onFocus={() => setFocused(true)}
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-          setFocused(false);
-        }
+      } ${showControls ? 'ring-2 ring-[var(--accent)] ring-offset-1 ring-offset-transparent z-25' : ''}`}
+      onPointerDown={() => {
+        if (isInteractive) setSelected(true);
       }}
-      onClick={(e) => e.stopPropagation()}
+      onFocus={() => {
+        if (isInteractive) setSelected(true);
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (isInteractive) setSelected(true);
+      }}
       onDoubleClick={(e) => e.stopPropagation()}
     >
-      {/* Contextual Table Bar */}
-      {isInteractive && (
+      {/* Click-Only Contextual Table Bar (never pops up on hover!) */}
+      {showControls && (
         <div
-          className={`absolute -top-9 left-0 flex flex-wrap items-center gap-1 px-1.5 py-1 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-sm transition-opacity z-20 ${
-            focused ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-          }`}
+          data-print-hide="true"
+          role="toolbar"
+          aria-label="Pengaturan tabel"
+          className="absolute -top-10 left-0 flex flex-wrap items-center gap-0.5 px-1.5 py-1 rounded-[10px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-popover)] z-30"
         >
           <button
             type="button"
             onPointerDown={startDrag}
             aria-label="Geser tabel"
-            title="Geser posisi tabel"
-            className="w-6 h-6 inline-flex items-center justify-center rounded-[5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing"
+            data-tip="Geser posisi tabel"
+            className="w-6 h-6 inline-flex items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing"
           >
             <GripIcon size={13} />
           </button>
@@ -143,14 +192,16 @@ export function FloatingTableItem({
           <button
             type="button"
             onClick={addRow}
-            className="px-1.5 h-6 rounded-[5px] text-[11px] font-medium hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+            data-tip="Tambah 1 baris di bawah"
+            className="px-1.5 h-6 rounded-[6px] text-[11px] font-medium hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
           >
             + Baris
           </button>
           <button
             type="button"
             onClick={addColumn}
-            className="px-1.5 h-6 rounded-[5px] text-[11px] font-medium hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+            data-tip="Tambah 1 kolom di kanan"
+            className="px-1.5 h-6 rounded-[6px] text-[11px] font-medium hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
           >
             + Kolom
           </button>
@@ -158,7 +209,8 @@ export function FloatingTableItem({
             type="button"
             onClick={removeRow}
             disabled={item.rows.length <= 2}
-            className="px-1.5 h-6 rounded-[5px] text-[11px] font-medium hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] disabled:opacity-40"
+            data-tip="Hapus baris terakhir"
+            className="px-1.5 h-6 rounded-[6px] text-[11px] font-medium hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] disabled:opacity-40"
           >
             - Baris
           </button>
@@ -166,7 +218,8 @@ export function FloatingTableItem({
             type="button"
             onClick={removeColumn}
             disabled={(item.rows[0]?.length || 0) <= 2}
-            className="px-1.5 h-6 rounded-[5px] text-[11px] font-medium hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] disabled:opacity-40"
+            data-tip="Hapus kolom terakhir"
+            className="px-1.5 h-6 rounded-[6px] text-[11px] font-medium hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] disabled:opacity-40"
           >
             - Kolom
           </button>
@@ -176,23 +229,37 @@ export function FloatingTableItem({
             onClick={() =>
               onChange({ ...item, style: isComic ? 'clean' : 'comic' })
             }
-            className="px-2 h-6 rounded-[5px] text-[11px] font-bold bg-[var(--accent-soft)] text-[var(--accent)] font-comic-note"
+            data-tip="Ganti gaya tabel Comic Sans atau Rapi"
+            className="px-2 h-6 rounded-[6px] text-[11px] font-bold bg-[var(--accent-soft)] text-[var(--accent)] font-comic-note"
           >
             {isComic ? 'Comic Sans' : 'Rapi'}
           </button>
+
+          {onDuplicate && (
+            <button
+              type="button"
+              onClick={() => onDuplicate(item)}
+              aria-label="Duplikat tabel"
+              data-tip="Duplikat tabel"
+              className="w-6 h-6 inline-flex items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <CopyIcon size={12} />
+            </button>
+          )}
 
           <button
             type="button"
             onClick={() => onDelete(item.id)}
             aria-label="Hapus tabel"
-            className="w-6 h-6 inline-flex items-center justify-center rounded-[5px] text-[var(--text-secondary)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+            data-tip="Hapus tabel"
+            className="w-6 h-6 inline-flex items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
           >
             <CloseIcon size={12} />
           </button>
         </div>
       )}
 
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto no-scrollbar">
         <table
           className={`w-full border-separate border-spacing-0 bg-[var(--bg-elevated)] ${
             isComic
@@ -256,16 +323,29 @@ export function FloatingTableItem({
         </table>
       </div>
 
-      {isInteractive && (
-        <button
-          type="button"
-          onPointerDown={startResize}
-          aria-label="Ubah lebar tabel"
-          title="Tarik untuk ubah lebar tabel"
-          className={`absolute top-1/2 -right-2 -translate-y-1/2 w-3.5 h-8 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-control)] transition-opacity cursor-ew-resize ${
-            focused ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-          }`}
-        />
+      {/* Click-Only Side Pill Handles (Left + Right) */}
+      {showControls && (
+        <div data-print-hide="true">
+          <button
+            type="button"
+            onPointerDown={(e) => startResize('w', e)}
+            aria-label="Ubah lebar tabel dari kiri"
+            data-tip="Tarik sisi kiri untuk ubah lebar"
+            className="absolute top-1/2 -left-1.5 -translate-y-1/2 w-2.5 h-7 rounded-full bg-[var(--bg-elevated)] border-2 border-[var(--accent)] shadow-sm hover:scale-110 transition-transform cursor-ew-resize"
+          />
+          <button
+            type="button"
+            onPointerDown={(e) => startResize('e', e)}
+            aria-label="Ubah lebar tabel"
+            data-tip="Tarik sisi kanan untuk ubah lebar"
+            className="absolute top-1/2 -right-1.5 -translate-y-1/2 w-2.5 h-7 rounded-full bg-[var(--bg-elevated)] border-2 border-[var(--accent)] shadow-sm hover:scale-110 transition-transform cursor-ew-resize"
+          />
+          {liveWidth !== null && (
+            <div className="pointer-events-none absolute -bottom-7 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-[6px] bg-[var(--text-primary)] text-[var(--bg-canvas)] text-[10px] font-semibold tabular-nums shadow-sm whitespace-nowrap">
+              {liveWidth} px
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

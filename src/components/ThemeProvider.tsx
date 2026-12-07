@@ -8,6 +8,8 @@ import {
   useSyncExternalStore,
 } from 'react';
 
+import { HoverTooltipLayer } from '@/components/HoverTooltipLayer';
+
 export type ThemeMode = 'light' | 'dark';
 
 interface ThemeContextValue {
@@ -101,6 +103,7 @@ export function ThemeProvider({
   return (
     <ThemeContext.Provider value={{ theme, toggleTheme, setTheme }}>
       {children}
+      <HoverTooltipLayer />
     </ThemeContext.Provider>
   );
 }

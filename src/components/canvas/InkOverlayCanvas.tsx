@@ -63,6 +63,15 @@ export function countSelected(sel: MultiSelection): number {
   );
 }
 
+export type ResizeHandleId = 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w';
+
+export interface ResizeGroupSnapshot {
+  strokes: SketchElement[];
+  images: CanvasImageItem[];
+  tables: CanvasTableItem[];
+  textBoxes: CanvasTextBox[];
+}
+
 interface InkOverlayCanvasProps {
   width: number;
   height: number;
@@ -86,12 +95,19 @@ interface InkOverlayCanvasProps {
   onSelectionChange: (next: MultiSelection) => void;
   onCommitStrokes: (next: SketchElement[], pushHistory?: boolean) => void;
   onMoveSelectedGroup: (dx: number, dy: number, commitHistory: boolean) => void;
-  onResizeSelectedGroup: (fromBox: RectBox, toBox: RectBox, snapshot: SketchElement[], commitHistory: boolean) => void;
+  onResizeSelectedGroup: (
+    fromBox: RectBox,
+    toBox: RectBox,
+    snapshot: ResizeGroupSnapshot,
+    commitHistory: boolean
+  ) => void;
   onDuplicateSelection: () => void;
   onDeleteSelection: () => void;
   onRecolorSelection: (color: string) => void;
   onLiveStroke?: (stroke: SketchElement | null) => void;
   onExpandHeight?: (neededY: number) => void;
+  isMultiTouchRef?: React.RefObject<boolean>;
+  registerCancelGesture?: (cancelFn: (() => void) | null) => void;
 }
 
 function getBoxForTextBox(tb: CanvasTextBox): RectBox {
@@ -174,6 +190,8 @@ export function InkOverlayCanvas({
   onRecolorSelection,
   onLiveStroke,
   onExpandHeight,
+  isMultiTouchRef,
+  registerCancelGesture,
 }: InkOverlayCanvasProps) {
   const { theme } = useTheme();
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -188,6 +206,24 @@ export function InkOverlayCanvas({
   const marqueeRef = useRef<RectBox | null>(null);
 
   const [eraserCursor, setEraserCursor] = useState<SketchPoint | null>(null);
+  const [hoverCursor, setHoverCursor] = useState<string | null>(null);
+  const [liveResizeBox, setLiveResizeBox] = useState<RectBox | null>(null);
+
+  const strokesRef = useRef(strokes);
+  useEffect(() => {
+    strokesRef.current = strokes;
+  }, [strokes]);
+
+  const activeTouchPointersRef = useRef<Set<number>>(new Set());
+  const multiTouchLockRef = useRef(false);
+  const touchCooldownUntilRef = useRef(0);
+  const pendingTouchRef = useRef<{
+    pointerId: number;
+    pt: SketchPoint;
+    tool: InkToolId;
+    shiftKey: boolean;
+    timer: number | null;
+  } | null>(null);
 
   const updateDraft = useCallback(
     (next: SketchElement | null) => {
@@ -200,13 +236,113 @@ export function InkOverlayCanvas({
 
   const dragRef = useRef<{
     mode: 'draw' | 'move-group' | 'resize-group' | 'lasso' | 'marquee' | 'erase' | null;
+    pointerId?: number;
     startPt: SketchPoint;
     lastPt: SketchPoint;
     moved: boolean;
-    resizeHandle?: 'nw' | 'ne' | 'sw' | 'se';
+    movedTotal?: { dx: number; dy: number };
+    eraseDirty?: boolean;
+    resizeHandle?: ResizeHandleId;
     initialBox?: RectBox;
     strokeSnapshot?: SketchElement[];
+    groupSnapshot?: ResizeGroupSnapshot;
   }>({ mode: null, startPt: { x: 0, y: 0 }, lastPt: { x: 0, y: 0 }, moved: false });
+
+  const clearPendingTouch = useCallback(() => {
+    if (pendingTouchRef.current?.timer !== null && pendingTouchRef.current?.timer !== undefined) {
+      window.clearTimeout(pendingTouchRef.current.timer);
+    }
+    pendingTouchRef.current = null;
+  }, []);
+
+  const cancelActiveGesture = useCallback(
+    (lockMultiTouch = false) => {
+      if (lockMultiTouch) {
+        multiTouchLockRef.current = true;
+        touchCooldownUntilRef.current = performance.now() + 150;
+      }
+      clearPendingTouch();
+
+      const drag = dragRef.current;
+      if (drag.pointerId !== undefined && canvasRef.current) {
+        try {
+          if (canvasRef.current.hasPointerCapture(drag.pointerId)) {
+            canvasRef.current.releasePointerCapture(drag.pointerId);
+          }
+        } catch {
+          // Ignore non-captured pointers
+        }
+      }
+
+      if (drag.mode === 'draw' || draftRef.current) {
+        updateDraft(null);
+      } else if (drag.mode === 'erase' && drag.eraseDirty && drag.strokeSnapshot) {
+        strokesRef.current = drag.strokeSnapshot;
+        onCommitStrokes(drag.strokeSnapshot, false);
+      } else if (
+        drag.mode === 'resize-group' &&
+        drag.moved &&
+        drag.initialBox &&
+        drag.groupSnapshot
+      ) {
+        onResizeSelectedGroup(drag.initialBox, drag.initialBox, drag.groupSnapshot, false);
+      } else if (drag.mode === 'move-group' && drag.moved && drag.movedTotal) {
+        onMoveSelectedGroup(-drag.movedTotal.dx, -drag.movedTotal.dy, false);
+      }
+
+      if (lassoRef.current.length > 0) {
+        lassoRef.current = [];
+        setLassoPoints([]);
+      }
+      if (marqueeRef.current) {
+        marqueeRef.current = null;
+        setMarqueeBox(null);
+      }
+      setEraserCursor(null);
+      setLiveResizeBox(null);
+
+      dragRef.current = {
+        mode: null,
+        startPt: { x: 0, y: 0 },
+        lastPt: { x: 0, y: 0 },
+        moved: false,
+      };
+    },
+    [clearPendingTouch, onCommitStrokes, onMoveSelectedGroup, onResizeSelectedGroup, updateDraft]
+  );
+
+  useEffect(() => {
+    if (!registerCancelGesture) return;
+    registerCancelGesture(() => cancelActiveGesture(true));
+    return () => registerCancelGesture(null);
+  }, [cancelActiveGesture, registerCancelGesture]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    function onCanvasTouchStart(e: TouchEvent) {
+      if (e.touches.length >= 2) {
+        cancelActiveGesture(true);
+      }
+    }
+    function onWindowTouchEnd(e: TouchEvent) {
+      if (e.touches.length === 0) {
+        activeTouchPointersRef.current.clear();
+        if (multiTouchLockRef.current) {
+          multiTouchLockRef.current = false;
+          touchCooldownUntilRef.current = performance.now() + 150;
+        }
+      }
+    }
+    canvas?.addEventListener('touchstart', onCanvasTouchStart, { passive: true });
+    window.addEventListener('touchend', onWindowTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onWindowTouchEnd, { passive: true });
+    return () => {
+      clearPendingTouch();
+      canvas?.removeEventListener('touchstart', onCanvasTouchStart);
+      window.removeEventListener('touchend', onWindowTouchEnd);
+      window.removeEventListener('touchcancel', onWindowTouchEnd);
+    };
+  }, [cancelActiveGesture, clearPendingTouch]);
 
   const selectionBounds = useMemo(
     () =>
@@ -242,35 +378,52 @@ export function InkOverlayCanvas({
 
     const accent = theme === 'dark' ? '#F0A830' : '#9A5400';
 
-    // Draw individual subtle highlight for multi-selected strokes & unified group box
-    if (activeTool === 'select' && selectionBounds) {
+    // Solid accent selection box + 4 circular corner handles + 4 pill side handles
+    if (activeTool === 'select' && selectionBounds && totalSelected > 0) {
+      const pad = 6;
+      const bx = selectionBounds.x - pad;
+      const by = selectionBounds.y - pad;
+      const bw = selectionBounds.w + pad * 2;
+      const bh = selectionBounds.h + pad * 2;
+
       ctx.save();
       ctx.strokeStyle = accent;
-      ctx.fillStyle = theme === 'dark' ? 'rgba(240,168,48,0.08)' : 'rgba(154,84,0,0.06)';
-      ctx.lineWidth = 1.6;
-      ctx.setLineDash([6, 4]);
-      ctx.fillRect(
-        selectionBounds.x - 8,
-        selectionBounds.y - 8,
-        selectionBounds.w + 16,
-        selectionBounds.h + 16
-      );
-      ctx.strokeRect(
-        selectionBounds.x - 8,
-        selectionBounds.y - 8,
-        selectionBounds.w + 16,
-        selectionBounds.h + 16
-      );
-      // Draw 4 interactive resize corner handles
-      ctx.setLineDash([]);
-      ctx.fillStyle = theme === 'dark' ? '#141416' : '#FFFFFF';
+      ctx.fillStyle = theme === 'dark' ? 'rgba(240,168,48,0.06)' : 'rgba(154,84,0,0.04)';
+      ctx.lineWidth = 1.75;
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.strokeRect(bx, by, bw, bh);
+
+      const handleFill = theme === 'dark' ? '#1C1C1F' : '#FFFFFF';
+      ctx.fillStyle = handleFill;
       ctx.strokeStyle = accent;
       ctx.lineWidth = 2;
+      ctx.shadowColor = 'rgba(0,0,0,0.18)';
+      ctx.shadowBlur = 4;
+      ctx.shadowOffsetY = 1;
+
+      // 4 side pill handles (when box is large enough so handles don't collide)
+      const drawPill = (cx: number, cy: number, pw: number, ph: number) => {
+        const r = Math.min(pw, ph) / 2;
+        ctx.beginPath();
+        ctx.roundRect(cx - pw / 2, cy - ph / 2, pw, ph, r);
+        ctx.fill();
+        ctx.stroke();
+      };
+      if (bw >= 44) {
+        drawPill(bx + bw / 2, by, 18, 6);
+        drawPill(bx + bw / 2, by + bh, 18, 6);
+      }
+      if (bh >= 44) {
+        drawPill(bx, by + bh / 2, 6, 18);
+        drawPill(bx + bw, by + bh / 2, 6, 18);
+      }
+
+      // 4 circular corner handles
       const corners = [
-        [selectionBounds.x - 8, selectionBounds.y - 8],
-        [selectionBounds.x + selectionBounds.w + 8, selectionBounds.y - 8],
-        [selectionBounds.x - 8, selectionBounds.y + selectionBounds.h + 8],
-        [selectionBounds.x + selectionBounds.w + 8, selectionBounds.y + selectionBounds.h + 8],
+        [bx, by],
+        [bx + bw, by],
+        [bx, by + bh],
+        [bx + bw, by + bh],
       ];
       for (const [cx, cy] of corners) {
         ctx.beginPath();
@@ -336,6 +489,7 @@ export function InkOverlayCanvas({
     selectionBounds,
     strokes,
     theme,
+    totalSelected,
     width,
   ]);
 
@@ -353,12 +507,17 @@ export function InkOverlayCanvas({
   }
 
   function applyEraserAt(pt: SketchPoint) {
+    const currentStrokes = strokesRef.current;
+    const pushHistory = !dragRef.current.eraseDirty;
+
     if (eraserMode === 'stroke') {
-      const remaining = strokes.filter(
+      const remaining = currentStrokes.filter(
         (s) => !hitTestElement(s, pt, Math.max(12, eraserRadius))
       );
-      if (remaining.length !== strokes.length) {
-        onCommitStrokes(remaining, true);
+      if (remaining.length !== currentStrokes.length) {
+        dragRef.current.eraseDirty = true;
+        strokesRef.current = remaining;
+        onCommitStrokes(remaining, pushHistory);
       }
       return;
     }
@@ -366,53 +525,99 @@ export function InkOverlayCanvas({
     // Partial (area) vector eraser: splits freehand strokes cleanly around eraser radius
     let changed = false;
     const nextStrokes: SketchElement[] = [];
-    for (const s of strokes) {
+    for (const s of currentStrokes) {
       const pieces = eraseElementPartially(s, pt, eraserRadius);
       if (pieces.length !== 1 || pieces[0] !== s) changed = true;
       nextStrokes.push(...pieces);
     }
     if (changed) {
-      onCommitStrokes(nextStrokes, true);
+      dragRef.current.eraseDirty = true;
+      strokesRef.current = nextStrokes;
+      onCommitStrokes(nextStrokes, pushHistory);
     }
   }
 
-  function handlePointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
-    if (!activeTool) return;
-    e.stopPropagation();
-    const pt = getPt(e);
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore synthetic/non-capturable pointer events
+  function hitTestSelectionHandle(pt: SketchPoint): ResizeHandleId | null {
+    if (!selectionBounds || totalSelected === 0) return null;
+    const pad = 6;
+    const bx = selectionBounds.x - pad;
+    const by = selectionBounds.y - pad;
+    const bw = selectionBounds.w + pad * 2;
+    const bh = selectionBounds.h + pad * 2;
+
+    const corners: Array<{ id: ResizeHandleId; x: number; y: number }> = [
+      { id: 'nw', x: bx, y: by },
+      { id: 'ne', x: bx + bw, y: by },
+      { id: 'sw', x: bx, y: by + bh },
+      { id: 'se', x: bx + bw, y: by + bh },
+    ];
+    for (const h of corners) {
+      if (Math.hypot(pt.x - h.x, pt.y - h.y) <= 13) return h.id;
     }
 
-    if (activeTool === 'eraser') {
+    if (bw >= 44) {
+      if (Math.abs(pt.x - (bx + bw / 2)) <= 14 && Math.abs(pt.y - by) <= 10) return 'n';
+      if (Math.abs(pt.x - (bx + bw / 2)) <= 14 && Math.abs(pt.y - (by + bh)) <= 10) return 's';
+    }
+    if (bh >= 44) {
+      if (Math.abs(pt.x - bx) <= 10 && Math.abs(pt.y - (by + bh / 2)) <= 14) return 'w';
+      if (Math.abs(pt.x - (bx + bw)) <= 10 && Math.abs(pt.y - (by + bh / 2)) <= 14) return 'e';
+    }
+    return null;
+  }
+
+  function cursorForHandle(handle: ResizeHandleId): string {
+    if (handle === 'nw' || handle === 'se') return 'nwse-resize';
+    if (handle === 'ne' || handle === 'sw') return 'nesw-resize';
+    if (handle === 'n' || handle === 's') return 'ns-resize';
+    return 'ew-resize';
+  }
+
+  function startToolAtPoint(
+    pt: SketchPoint,
+    pointerId: number,
+    shiftKey: boolean,
+    tool: InkToolId
+  ) {
+    const currentStrokes = strokesRef.current;
+
+    if (tool === 'eraser') {
       onSelectionChange(EMPTY_SELECTION);
       setEraserCursor(pt);
-      dragRef.current = { mode: 'erase', startPt: pt, lastPt: pt, moved: false };
+      dragRef.current = {
+        mode: 'erase',
+        pointerId,
+        startPt: pt,
+        lastPt: pt,
+        moved: false,
+        eraseDirty: false,
+        strokeSnapshot: currentStrokes,
+      };
       applyEraserAt(pt);
       return;
     }
 
-    if (activeTool === 'select') {
-      // 0) Check 4 corner resize handles of current selection box
-      if (selectionBounds && selection.strokeIds.length > 0) {
-        const handles: Array<{ id: 'nw' | 'ne' | 'sw' | 'se'; x: number; y: number }> = [
-          { id: 'nw', x: selectionBounds.x - 8, y: selectionBounds.y - 8 },
-          { id: 'ne', x: selectionBounds.x + selectionBounds.w + 8, y: selectionBounds.y - 8 },
-          { id: 'sw', x: selectionBounds.x - 8, y: selectionBounds.y + selectionBounds.h + 8 },
-          { id: 'se', x: selectionBounds.x + selectionBounds.w + 8, y: selectionBounds.y + selectionBounds.h + 8 },
-        ];
-        const hitHandle = handles.find((h) => Math.hypot(pt.x - h.x, pt.y - h.y) <= 14);
+    if (tool === 'select') {
+      // 0) Check all 8 resize handles (4 corners + 4 side pills) for ANY selected object(s)!
+      if (selectionBounds && totalSelected > 0) {
+        const hitHandle = hitTestSelectionHandle(pt);
         if (hitHandle) {
+          setLiveResizeBox({ ...selectionBounds });
           dragRef.current = {
             mode: 'resize-group',
+            pointerId,
             startPt: pt,
             lastPt: pt,
             moved: false,
-            resizeHandle: hitHandle.id,
+            resizeHandle: hitHandle,
             initialBox: { ...selectionBounds },
-            strokeSnapshot: strokes,
+            strokeSnapshot: currentStrokes,
+            groupSnapshot: {
+              strokes: currentStrokes,
+              images,
+              tables,
+              textBoxes,
+            },
           };
           return;
         }
@@ -423,7 +628,7 @@ export function InkOverlayCanvas({
         const b = getBoxForTextBox(tb);
         return pt.x >= b.x && pt.x <= b.x + b.w && pt.y >= b.y && pt.y <= b.y + b.h;
       });
-      const hitStroke = [...strokes].reverse().find((s) => hitTestElement(s, pt));
+      const hitStroke = [...currentStrokes].reverse().find((s) => hitTestElement(s, pt));
       const hitImg = [...images].reverse().find(
         (img) =>
           pt.x >= img.x &&
@@ -456,13 +661,20 @@ export function InkOverlayCanvas({
         pt.y >= selectionBounds.y - 10 &&
         pt.y <= selectionBounds.y + selectionBounds.h + 10;
 
-      if ((!e.shiftKey && clickedSelectedObj) || isMultiGroupInteriorClick) {
-        dragRef.current = { mode: 'move-group', startPt: pt, lastPt: pt, moved: false };
+      if ((!shiftKey && clickedSelectedObj) || isMultiGroupInteriorClick) {
+        dragRef.current = {
+          mode: 'move-group',
+          pointerId,
+          startPt: pt,
+          lastPt: pt,
+          moved: false,
+          movedTotal: { dx: 0, dy: 0 },
+        };
         return;
       }
 
       if (hitTb || hitStroke || hitImg || hitTbl) {
-        const addMode = e.shiftKey;
+        const addMode = shiftKey;
         const nextSel: MultiSelection = addMode
           ? {
               strokeIds: [...selection.strokeIds],
@@ -491,49 +703,56 @@ export function InkOverlayCanvas({
         }
 
         onSelectionChange(nextSel);
-        dragRef.current = { mode: 'move-group', startPt: pt, lastPt: pt, moved: false };
+        dragRef.current = {
+          mode: 'move-group',
+          pointerId,
+          startPt: pt,
+          lastPt: pt,
+          moved: false,
+          movedTotal: { dx: 0, dy: 0 },
+        };
         return;
       }
 
       // 3) Empty area drag -> start Samsung Notes Lasso or Marquee Box multi-selection!
-      if (!e.shiftKey) onSelectionChange(EMPTY_SELECTION);
+      if (!shiftKey) onSelectionChange(EMPTY_SELECTION);
       if (selectMode === 'lasso') {
         lassoRef.current = [pt];
         setLassoPoints([pt]);
-        dragRef.current = { mode: 'lasso', startPt: pt, lastPt: pt, moved: false };
+        dragRef.current = { mode: 'lasso', pointerId, startPt: pt, lastPt: pt, moved: false };
       } else {
         const box = { x: pt.x, y: pt.y, w: 0, h: 0 };
         marqueeRef.current = box;
         setMarqueeBox(box);
-        dragRef.current = { mode: 'marquee', startPt: pt, lastPt: pt, moved: false };
+        dragRef.current = { mode: 'marquee', pointerId, startPt: pt, lastPt: pt, moved: false };
       }
       return;
     }
 
     // Drawing tool (Pen, Highlighter, or 12 Shapes)
     onSelectionChange(EMPTY_SELECTION);
-    dragRef.current = { mode: 'draw', startPt: pt, lastPt: pt, moved: false };
+    dragRef.current = { mode: 'draw', pointerId, startPt: pt, lastPt: pt, moved: false };
     const id = crypto.randomUUID();
     const seed = Math.floor(Math.random() * 100000);
 
-    if (activeTool === 'freehand' || activeTool === 'highlighter') {
+    if (tool === 'freehand' || tool === 'highlighter') {
       updateDraft({
         id,
-        type: activeTool,
+        type: tool,
         points: [pt],
-        penPreset: activeTool === 'freehand' ? penPreset : undefined,
+        penPreset: tool === 'freehand' ? penPreset : undefined,
         strokeColor:
-          activeTool === 'highlighter' && strokeColor === 'auto'
+          tool === 'highlighter' && strokeColor === 'auto'
             ? '#CA8A04'
             : strokeColor,
         strokeWidth,
-        opacity: activeTool === 'highlighter' ? 0.35 : 1,
+        opacity: tool === 'highlighter' ? 0.35 : 1,
         seed,
       });
     } else {
       updateDraft({
         id,
-        type: activeTool,
+        type: tool,
         x: pt.x,
         y: pt.y,
         width: 1,
@@ -547,39 +766,156 @@ export function InkOverlayCanvas({
     }
   }
 
+  function handlePointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
+    if (!activeTool) return;
+    const pt = getPt(e);
+
+    if (e.pointerType === 'touch') {
+      activeTouchPointersRef.current.add(e.pointerId);
+      const isSecondFingerOrLocked =
+        activeTouchPointersRef.current.size >= 2 ||
+        multiTouchLockRef.current ||
+        Boolean(isMultiTouchRef?.current) ||
+        performance.now() < touchCooldownUntilRef.current;
+
+      if (isSecondFingerOrLocked || dragRef.current.mode !== null || pendingTouchRef.current !== null) {
+        // 2-finger pinch/pan detected: abort any in-progress touch ink immediately!
+        cancelActiveGesture(true);
+        return;
+      }
+
+      e.stopPropagation();
+      const pointerId = e.pointerId;
+      const shiftKey = e.shiftKey;
+      const tool = activeTool;
+      const timer = window.setTimeout(() => {
+        const pending = pendingTouchRef.current;
+        if (!pending || pending.pointerId !== pointerId) return;
+        pendingTouchRef.current = null;
+        if (
+          multiTouchLockRef.current ||
+          Boolean(isMultiTouchRef?.current) ||
+          activeTouchPointersRef.current.size !== 1
+        ) {
+          return;
+        }
+        startToolAtPoint(pending.pt, pending.pointerId, pending.shiftKey, pending.tool);
+      }, 60);
+
+      pendingTouchRef.current = { pointerId, pt, tool, shiftKey, timer };
+      return;
+    }
+
+    // Stylus (Apple Pencil / S-Pen) or Mouse: 0ms immediate stroke start
+    if (dragRef.current.mode !== null) return;
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic/non-capturable pointer events
+    }
+    startToolAtPoint(pt, e.pointerId, e.shiftKey, activeTool);
+  }
+
   function handlePointerMove(e: React.PointerEvent<HTMLCanvasElement>) {
     const pt = getPt(e);
-    if (activeTool === 'eraser') {
+
+    if (e.pointerType === 'touch') {
+      if (
+        multiTouchLockRef.current ||
+        Boolean(isMultiTouchRef?.current) ||
+        activeTouchPointersRef.current.size >= 2
+      ) {
+        if (dragRef.current.mode || pendingTouchRef.current) {
+          cancelActiveGesture(true);
+        }
+        return;
+      }
+
+      const pending = pendingTouchRef.current;
+      if (pending && pending.pointerId === e.pointerId) {
+        if (Math.hypot(pt.x - pending.pt.x, pt.y - pending.pt.y) < 6) {
+          return;
+        }
+        clearPendingTouch();
+        startToolAtPoint(pending.pt, pending.pointerId, pending.shiftKey, pending.tool);
+      }
+    }
+
+    if (activeTool === 'eraser' && e.pointerType !== 'touch') {
       setEraserCursor(pt);
     }
 
     const drag = dragRef.current;
-    if (!drag.mode) return;
+    if (!drag.mode) {
+      if (activeTool === 'select' && e.pointerType !== 'touch') {
+        const handle = hitTestSelectionHandle(pt);
+        if (handle) {
+          setHoverCursor(cursorForHandle(handle));
+        } else if (
+          selectionBounds &&
+          pt.x >= selectionBounds.x - 6 &&
+          pt.x <= selectionBounds.x + selectionBounds.w + 6 &&
+          pt.y >= selectionBounds.y - 6 &&
+          pt.y <= selectionBounds.y + selectionBounds.h + 6
+        ) {
+          setHoverCursor('move');
+        } else {
+          setHoverCursor(null);
+        }
+      }
+      return;
+    }
+    if (drag.pointerId !== undefined && e.pointerId !== drag.pointerId) return;
 
     if (drag.mode === 'erase') {
+      setEraserCursor(pt);
       applyEraserAt(pt);
       return;
     }
 
-    if (drag.mode === 'resize-group' && drag.initialBox && drag.resizeHandle && drag.strokeSnapshot) {
+    if (drag.mode === 'resize-group' && drag.initialBox && drag.resizeHandle && drag.groupSnapshot) {
       const b = drag.initialBox;
       let left = b.x;
       let top = b.y;
       let right = b.x + b.w;
       let bottom = b.y + b.h;
-      const minSize = 20;
+      const minSize = 24;
+      const h = drag.resizeHandle;
+      const isCorner = h === 'nw' || h === 'ne' || h === 'sw' || h === 'se';
+      const isSingleImage =
+        selection.imageIds.length === 1 &&
+        selection.strokeIds.length === 0 &&
+        selection.tableIds.length === 0 &&
+        selection.textBoxIds.length === 0;
+      const lockAspect = isCorner && (isSingleImage ? !e.shiftKey : e.shiftKey);
 
-      if (drag.resizeHandle === 'nw' || drag.resizeHandle === 'sw') {
+      if (h.includes('w')) {
         left = Math.min(right - minSize, pt.x);
       }
-      if (drag.resizeHandle === 'ne' || drag.resizeHandle === 'se') {
+      if (h.includes('e')) {
         right = Math.max(left + minSize, pt.x);
       }
-      if (drag.resizeHandle === 'nw' || drag.resizeHandle === 'ne') {
+      if (h.includes('n')) {
         top = Math.min(bottom - minSize, pt.y);
       }
-      if (drag.resizeHandle === 'sw' || drag.resizeHandle === 'se') {
+      if (h.includes('s')) {
         bottom = Math.max(top + minSize, pt.y);
+      }
+
+      if (lockAspect && b.w > 0 && b.h > 0) {
+        const aspect = b.h / b.w;
+        const nextW = Math.max(minSize, right - left);
+        const nextH = Math.max(minSize, bottom - top);
+        const scaleW = nextW / b.w;
+        const scaleH = nextH / b.h;
+        const factor = Math.abs(scaleW - 1) >= Math.abs(scaleH - 1) ? scaleW : scaleH;
+        const lockedW = Math.max(minSize, b.w * factor);
+        const lockedH = Math.max(minSize, lockedW * aspect);
+        if (h.includes('w')) left = right - lockedW;
+        else right = left + lockedW;
+        if (h.includes('n')) top = bottom - lockedH;
+        else bottom = top + lockedH;
       }
 
       const toBox: RectBox = {
@@ -589,7 +925,8 @@ export function InkOverlayCanvas({
         h: Math.max(minSize, bottom - top),
       };
       drag.moved = true;
-      onResizeSelectedGroup(b, toBox, drag.strokeSnapshot, false);
+      setLiveResizeBox(toBox);
+      onResizeSelectedGroup(b, toBox, drag.groupSnapshot, false);
       return;
     }
 
@@ -599,6 +936,10 @@ export function InkOverlayCanvas({
       if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
       drag.lastPt = pt;
       drag.moved = true;
+      drag.movedTotal = {
+        dx: (drag.movedTotal?.dx ?? 0) + dx,
+        dy: (drag.movedTotal?.dy ?? 0) + dy,
+      };
       onMoveSelectedGroup(dx, dy, false);
       return;
     }
@@ -669,28 +1010,64 @@ export function InkOverlayCanvas({
     }
   }
 
-  function handlePointerUp() {
+  function handlePointerUp(e: React.PointerEvent<HTMLCanvasElement>) {
+    if (e.pointerType === 'touch') {
+      activeTouchPointersRef.current.delete(e.pointerId);
+      if (multiTouchLockRef.current || Boolean(isMultiTouchRef?.current)) {
+        cancelActiveGesture(false);
+        if (activeTouchPointersRef.current.size === 0 && !isMultiTouchRef?.current) {
+          multiTouchLockRef.current = false;
+          touchCooldownUntilRef.current = performance.now() + 150;
+        }
+        return;
+      }
+
+      const pending = pendingTouchRef.current;
+      if (pending && pending.pointerId === e.pointerId) {
+        clearPendingTouch();
+        // Deliberate quick single-finger tap: allow dot/erase/select, skip 1x1 accidental shapes
+        if (
+          pending.tool === 'freehand' ||
+          pending.tool === 'highlighter' ||
+          pending.tool === 'eraser' ||
+          pending.tool === 'select'
+        ) {
+          startToolAtPoint(pending.pt, pending.pointerId, pending.shiftKey, pending.tool);
+        } else {
+          return;
+        }
+      }
+    }
+
     const drag = dragRef.current;
+    if (drag.pointerId !== undefined && e.pointerId !== drag.pointerId) return;
 
     if (drag.mode === 'draw' && draftRef.current) {
       let committed = draftRef.current;
-      if ('points' in committed && committed.points.length >= 4) {
-        committed = {
-          ...committed,
-          points: finalizeSmoothedPoints(committed.points, stabilizer),
-        };
+      const isMicroShapeTap =
+        !('points' in committed) &&
+        !('text' in committed) &&
+        Math.abs(committed.width) < 3 &&
+        Math.abs(committed.height) < 3;
+      if (!isMicroShapeTap) {
+        if ('points' in committed && committed.points.length >= 4) {
+          committed = {
+            ...committed,
+            points: finalizeSmoothedPoints(committed.points, stabilizer),
+          };
+        }
+        onCommitStrokes([...strokesRef.current, committed], true);
       }
-      onCommitStrokes([...strokes, committed], true);
       updateDraft(null);
     } else if (drag.mode === 'move-group' && drag.moved) {
       onMoveSelectedGroup(0, 0, true);
-    } else if (drag.mode === 'resize-group' && drag.moved && drag.initialBox && drag.strokeSnapshot) {
-      onResizeSelectedGroup(drag.initialBox, drag.initialBox, drag.strokeSnapshot, true);
+    } else if (drag.mode === 'resize-group' && drag.moved && drag.initialBox && drag.groupSnapshot) {
+      onResizeSelectedGroup(drag.initialBox, drag.initialBox, drag.groupSnapshot, true);
     } else if (drag.mode === 'lasso') {
       const poly = lassoRef.current;
       if (poly.length >= 3) {
         onSelectionChange({
-          strokeIds: strokes
+          strokeIds: strokesRef.current
             .filter((s) => elementIntersectsLasso(s, poly))
             .map((s) => s.id),
           textBoxIds: textBoxes
@@ -715,7 +1092,7 @@ export function InkOverlayCanvas({
       const box = marqueeRef.current;
       if (box && (box.w > 6 || box.h > 6)) {
         onSelectionChange({
-          strokeIds: strokes
+          strokeIds: strokesRef.current
             .filter((s) => rectsIntersect(getElementBounds(s), box))
             .map((s) => s.id),
           textBoxIds: textBoxes
@@ -738,12 +1115,28 @@ export function InkOverlayCanvas({
       setMarqueeBox(null);
     }
 
+    if (e.pointerType === 'touch') {
+      setEraserCursor(null);
+    }
+    setLiveResizeBox(null);
+
     dragRef.current = {
       mode: null,
       startPt: { x: 0, y: 0 },
       lastPt: { x: 0, y: 0 },
       moved: false,
     };
+  }
+
+  function handlePointerCancel(e: React.PointerEvent<HTMLCanvasElement>) {
+    if (e.pointerType === 'touch') {
+      activeTouchPointersRef.current.delete(e.pointerId);
+      if (activeTouchPointersRef.current.size === 0 && !isMultiTouchRef?.current) {
+        multiTouchLockRef.current = false;
+        touchCooldownUntilRef.current = performance.now() + 150;
+      }
+    }
+    cancelActiveGesture(false);
   }
 
   const isDrawingActive = activeTool !== null;
@@ -762,12 +1155,16 @@ export function InkOverlayCanvas({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        onPointerLeave={() => setEraserCursor(null)}
+        onPointerCancel={handlePointerCancel}
+        onPointerLeave={() => {
+          setEraserCursor(null);
+          setHoverCursor(null);
+        }}
         style={{
           width: `${width}px`,
           height: `${height}px`,
           touchAction: isDrawingActive ? 'none' : 'auto',
+          cursor: activeTool === 'select' && hoverCursor ? hoverCursor : undefined,
         }}
         className={`absolute inset-0 z-30 block select-none ${
           isDrawingActive
@@ -782,7 +1179,21 @@ export function InkOverlayCanvas({
         }`}
       />
 
-      {/* Samsung Notes Floating Multi-Selection Action Pill */}
+      {/* Live Dimension Readout Pill While Resizing */}
+      {activeTool === 'select' && liveResizeBox && (
+        <div
+          data-print-hide="true"
+          style={{
+            left: `${Math.max(24, Math.min(liveResizeBox.x + liveResizeBox.w / 2, width - 48))}px`,
+            top: `${Math.min(height - 28, liveResizeBox.y + liveResizeBox.h + 16)}px`,
+          }}
+          className="pointer-events-none absolute z-40 -translate-x-1/2 px-2 py-0.5 rounded-[6px] bg-[var(--text-primary)] text-[var(--bg-canvas)] text-[10px] font-semibold tabular-nums shadow-sm whitespace-nowrap"
+        >
+          {Math.round(liveResizeBox.w)} × {Math.round(liveResizeBox.h)}
+        </div>
+      )}
+
+      {/* Floating Multi-Selection Action Pill */}
       {activeTool === 'select' && selectionBounds && totalSelected > 0 && (
         <div
           role="toolbar"
@@ -801,7 +1212,7 @@ export function InkOverlayCanvas({
             <button
               type="button"
               onClick={() => onRecolorSelection(strokeColor)}
-              title="Terapkan warna tinta aktif ke coretan terpilih"
+              data-tip="Terapkan warna tinta aktif ke objek terpilih"
               className="h-7 px-2 rounded-[7px] text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)] transition-colors"
             >
               Warnai
@@ -812,7 +1223,7 @@ export function InkOverlayCanvas({
             type="button"
             onClick={onDuplicateSelection}
             aria-label="Duplikat objek terpilih"
-            title="Duplikat semua yang dipilih"
+            data-tip="Duplikat semua yang dipilih (Ctrl+D)"
             className="h-7 px-2 rounded-[7px] inline-flex items-center gap-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
           >
             <CopyIcon size={13} />
@@ -823,7 +1234,7 @@ export function InkOverlayCanvas({
             type="button"
             onClick={onDeleteSelection}
             aria-label="Hapus objek terpilih"
-            title="Hapus semua yang dipilih (Delete)"
+            data-tip="Hapus semua yang dipilih (Del)"
             className="h-7 px-2 rounded-[7px] inline-flex items-center gap-1 text-xs font-medium text-[var(--danger)] hover:bg-[var(--danger-soft)] transition-colors"
           >
             <TrashIcon size={13} />

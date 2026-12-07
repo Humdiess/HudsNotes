@@ -1,139 +1,163 @@
+<div align="center">
+
+<img src="public/hudsnotes-icon.png" alt="Logo HudsNotes" width="96" height="96" />
+
 # HudsNotes
 
-HudsNotes is an open-source, multi-user collaborative notepad and freeform sketching web app built with **Next.js 16 (App Router)**, **Supabase (`@supabase/ssr`)**, **Tiptap**, and **RoughJS**.
+### **Kebebasan Mencatat.**
 
-One unified scrollable canvas lets you type rich notes, highlight text with multi-color stabilo, pick fonts, paste draggable images, drop Comic Sans tables, draw Excalidraw-style diagrams directly on top of text, collaborate in real time across multiple browsers, and export crisp vector PDFs.
+Satu kanvas tulis dan sketsa kolaboratif yang terbuka kodenya, namun tetap menjaga privasi catatan tiap pengguna di database.
 
----
+<p>
+  <img src="https://img.shields.io/badge/Next.js-16_App_Router-1C1C1E?style=flat-square&logo=nextdotjs&logoColor=white" alt="Next.js 16" />
+  <img src="https://img.shields.io/badge/Supabase-Auth_+_RLS_+_Realtime-2F6F4E?style=flat-square&logo=supabase&logoColor=white" alt="Supabase" />
+  <img src="https://img.shields.io/badge/Encryption-AES--256--GCM-9A5400?style=flat-square" alt="AES-256-GCM" />
+  <img src="https://img.shields.io/badge/License-MIT-575652?style=flat-square" alt="MIT License" />
+</p>
 
-## Key Features
+[Fitur Utama](#fitur-utama) · [Arsitektur Privasi](#arsitektur-privasi-anti-culik-data) · [Panduan Setup](#panduan-setup-lokal-supabase--vercel) · [Pintasan Keyboard](#pintasan-keyboard)
 
-- **Unified Freeform Canvas (Samsung Notes + Excalidraw feel)**
-  - Type flowing rich text (bold, italic, underline, H2, checklists, slash `/` commands, smart 1-click deletable code blocks).
-  - **Normal Typing Stabilo & Font Selector**: 6 pastel text highlight colors + 4 fonts (`Sans`, `Comic`, `Serif`, `Mono`).
-  - **Floating Anywhere Text Boxes** with tight character-only hit testing, **Draggable/Resizable Pasted Images (`Ctrl+V`)**, and **Comic Sans Tables**.
-  - **Full-Page Ink & 12 Shapes**: Pen presets (`Pena`, `Spidol`, `Pensil`), real-time Stabilizer (`Off`, `Halus`, `Maks`), `Shift` straight lines, 24 adaptive colors + custom picker, 12 RoughJS shapes with hollow perimeter-only click-through, and 2-mode Eraser (`Sebagian` stroke-splitting & `Seluruh`).
-  - **Multi-Select & Pro Shortcuts**: Lasso & Box selection, corner resize, live recolor/width/fill restyling, `Ctrl+C`/`X`/`V`/`D`/`A`/`Z`/`Y`, Arrow nudge, and single-key tool shortcuts (`V`, `T`, `P`, `H`, `E`, `R`, `O`, `A`).
-  - **Smooth Cursor-Centered Zoom & 2D Pan**: Trackpad/mouse `Ctrl+Wheel`, 2-finger mobile pinch + simultaneous 2D pan, `Space + Drag`, middle-mouse drag, and dedicated Hand Pan button.
-  - **Freely Movable, Dockable, Rotatable Toolbar**: Drag to any edge (Top, Bottom, Left, Right) or leave free-floating, switch Horizontal/Vertical, and toggle Floating Pill vs Fixed Edge Bar.
-- **Nested Folders**: Multi-level folders inside folders with drag-and-drop reorganization and cycle protection.
-- **Multi-User SaaS Auth**: Email + Password sign up / sign in and **Google OAuth** via Supabase Auth (`@supabase/ssr`).
-- **Real-Time Multi-Browser Sync & Multiplayer**:
-  - Instant cross-browser sync for your own workspace and live collaborative sessions.
-  - Share any note as **Privat**, **Bisa Lihat (Read-only)**, or **Edit Bareng (Multiplayer)** via `/s/[token]` with live presence badges, live strokes, and multiplayer name-tag cursors.
-- **Vector PDF Export**: Dedicated print-ready stylesheet exports crisp selectable text, pastel highlights, fonts, images, tables, and high-DPI canvas drawings to PDF without UI chrome.
-- **Warm Library Light & Dark Themes**: Alabaster Paper (`Kertas`) and Charcoal (`Malam`) modes with WCAG AA verified contrast.
+</div>
 
 ---
 
-## Security & Privacy Architecture (Safe for Public Repos)
+## Kenapa HudsNotes?
 
-HudsNotes is designed so the repository can be **100% public** while running as a private, secure SaaS:
-
-1. **AES-256-GCM Encryption at Rest (Per-User HKDF Keys)**
-   - Every note's `title`, `content`, `plain_text`, `tags`, and every folder's `name` are encrypted on the server using **AES-256-GCM** with a per-user derived 256-bit key (`HKDF-SHA256(HUDSNOTES_ENCRYPTION_KEY, userId)`) before writing to Postgres.
-   - Even someone inspecting the Supabase Table Editor sees only opaque ciphertext (`enc:v1:...`), never plaintext note contents.
-2. **Strict Multi-Tenant Postgres RLS**
-   - Every table (`public.folders`, `public.notes`, `public.auth_rate_limits`) has Row Level Security enabled with explicit `TO authenticated` / `TO anon` policies and `(select auth.uid()) = user_id` checks on both `USING` and `WITH CHECK`.
-3. **Server-Verified Sessions & Hardening**
-   - Uses `supabase.auth.getUser()` on the server (never trusts client-only session payloads).
-   - Enforces strict Content-Security-Policy (`connect-src 'self' https://*.supabase.co wss://*.supabase.co`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, magic-byte image upload validation (<=5 MB), Zod validation on every API route, login rate limiting, and strict open-redirect guards on OAuth callbacks.
-4. **Zero Secrets in Git**
-   - `.env.local` and `.data/` are strictly gitignored. Never commit real keys or paste real secrets into `supabase/schema.sql`.
+Banyak aplikasi catatan memaksa kamu memilih antara mengetik teks yang kaku atau menggambar di papan tulis terpisah. HudsNotes menyatukan keduanya di atas satu lembar kertas bebas gulir: ketik materi kuliah, sorot kalimat dengan stabilo warna, tempel dan ubah ukuran gambar dari 8 titik secara bebas, tambahkan tabel bergaya Comic Sans, coret diagram langsung di atas teks, lalu ajak teman menyunting bersama dari browser mana saja.
 
 ---
 
-## Setup Guide (Local + Supabase + Google OAuth + Vercel)
+## Fitur Utama
 
-### 1. Clone & Install
+| Area | Kemampuan |
+| :--- | :--- |
+| **Kanvas Teks + Sketsa Terpadu** | Mengetik teks kaya (Tiptap: tebal, miring, garis bawah, H2, checklist, perintah `/`, blok kode 1-klik hapus) sekaligus menggambar langsung di lapisan yang sama. |
+| **Stabilo & Pilihan Font** | 6 warna stabilo teks pastel dan 4 gaya huruf (`Sans`, `Comic`, `Serif`, `Mono`) untuk mode ketik biasa. |
+| **Seleksi & Skala 8 Titik** | Pilih gambar, tabel, kotak teks bebas, shape, maupun banyak objek sekaligus. Tarik 4 sudut melingkar (skala proporsional) atau 4 sisi pil dengan indikator dimensi langsung (`W x H`), ditambah bilah aksi klik-saja tanpa popup hover yang mengganggu. |
+| **Tinta Presisi & 12 Bentuk** | Ujung `Pena`, `Spidol`, dan `Pensil`, Stabilizer 3 tingkat (`Off`, `Halus`, `Maks`), garis lurus dengan `Shift`, 24 warna adaptif + warna kustom, 12 bentuk RoughJS (kotak kosong hanya terklik di tepi garis), serta Penghapus 2 mode (`Sebagian` dan `Seluruh`). |
+| **Navigasi Halus Desktop & HP** | Zoom berpusat ke kursor (`Ctrl+Wheel`), cubit 2 jari + geser 2 arah di layar sentuh tanpa coretan nyasar, `Space + Seret`, klik tengah mouse, dan tombol Hand Pan. |
+| **Toolbar Bebas Pindah & Putar** | Seret toolbar ke tepi Atas, Bawah, Kiri, Kanan, atau biarkan melayang bebas. Putar Horizontal/Vertikal (sub-toolbar otomatis ikut vertikal tanpa scrollbar) dan pilih gaya Floating atau Fixed. |
+| **Pustaka Model Tree Explorer** | Folder bersarang layaknya VS Code / Notion dengan garis cabang vertikal, buat catatan langsung di dalam folder, dan drag-and-drop folder maupun catatan. |
+| **Multiplayer & Sinkronisasi Realtime** | Perubahan tersinkron otomatis di semua browser yang terbuka. Bagikan tautan `/s/[token]` dengan izin `Privat`, `Bisa Lihat`, atau `Edit Bareng (Multiplayer)` lengkap dengan kursor nama langsung. |
+| **Ekspor PDF Vektor** | Lembar cetak khusus menghasilkan PDF tajam dengan teks yang bisa diseleksi, stabilo, gambar, tabel, dan coretan tanpa elemen antarmuka. |
+| **Tema Pustaka Kertas & Malam** | Tema terang `Kertas` (#FAF9F6) dan gelap `Malam` (#141416) dengan aksen tinta amber dan kontras WCAG AA. |
+
+---
+
+## Arsitektur Privasi ("Open Source, Anti Culik Data")
+
+Repositori ini dirancang agar aman dibuka untuk publik sambil berjalan sebagai SaaS multi-pengguna:
+
+```mermaid
+flowchart LR
+  U["Browser Pengguna (Email / Google OAuth)"] --> API["Next.js Server Routes (Zod + Auth getUser)"]
+  API --> KDF["HKDF-SHA256 + AES-256-GCM (Kunci per Akun)"]
+  KDF --> DB["Supabase Postgres (RLS auth.uid = user_id · Ciphertext enc:v1)"]
+  U <--> RT["Supabase Realtime (Presence + Broadcast)"]
+```
+
+1. **Enkripsi AES-256-GCM per akun sebelum masuk Postgres**
+   - Judul catatan, seluruh isi teks/kanvas, tag, dan nama folder dienkripsi di server memakai kunci unik hasil turunan `HKDF-SHA256(HUDSNOTES_ENCRYPTION_KEY, userId)`.
+   - Siapa pun yang membuka Table Editor Supabase hanya melihat ciphertext `enc:v1:...`, bukan teks asli milik pengguna.
+2. **Isolasi Multi-Tenant Row Level Security (RLS)**
+   - Tabel `public.folders`, `public.notes`, dan `public.auth_rate_limits` mengunci pembacaan dan penulisan dengan `(select auth.uid()) = user_id` pada `USING` dan `WITH CHECK`.
+   - Tautan berbagi `/s/[token]` berjalan lewat fungsi RPC `SECURITY DEFINER` yang ketat pada token acak 128-bit sehingga tabel utama tetap tidak bisa di-list oleh orang luar.
+3. **Verifikasi Server & Perlindungan Dasar**
+   - Sesi diverifikasi lewat `supabase.auth.getUser()` di server.
+   - Header keamanan aktif (`CSP`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`), validasi magic-byte unggahan gambar (`<= 5 MB`), validasi skema Zod di setiap API route, rate-limit login, dan guard open-redirect pada callback OAuth.
+4. **Nol Rahasia di Git**
+   - `.env.local` dan `.data/` diabaikan oleh `.gitignore`. Jangan pernah menuliskan kunci sungguhan ke file yang dilacak Git.
+
+---
+
+## Panduan Setup (Lokal, Supabase & Vercel)
+
+### 1. Clone & Pasang Dependensi
 
 ```bash
-git clone https://github.com/<your-username>/hudsnotes.git
-cd hudsnotes
+git clone https://github.com/Humdiess/Huds-Notes.git
+cd Huds-Notes
 npm install
 ```
 
-### 2. Configure Environment Variables
+### 2. Siapkan Variabel Lingkungan
 
-Copy `.env.example` to `.env.local` and fill in your values:
+Salin `.env.example` menjadi `.env.local`:
 
 ```bash
 cp .env.example .env.local
 ```
 
-Generate two random 64-character hex secrets:
+Buat dua kunci acak 64 karakter hex:
 
 ```bash
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
-Set these in `.env.local`:
+Isi `.env.local`:
 
 ```env
-NEXT_PUBLIC_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
-NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_YOUR_KEY
+NEXT_PUBLIC_SUPABASE_URL=https://PROJECT_REF_KAMU.supabase.co
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_KEY_KAMU
 SUPABASE_STORAGE_BUCKET=note-assets
-HUDSNOTES_SESSION_SECRET=YOUR_64_HEX_SESSION_SECRET
-HUDSNOTES_ENCRYPTION_KEY=YOUR_64_HEX_ENCRYPTION_KEY
+HUDSNOTES_SESSION_SECRET=ISI_64_HEX_SESSION_SECRET
+HUDSNOTES_ENCRYPTION_KEY=ISI_64_HEX_ENCRYPTION_KEY
 ```
 
-> Never lose `HUDSNOTES_ENCRYPTION_KEY` once users have saved notes. Back it up safely in a password manager and set the exact same value in Vercel.
+> Simpan salinan `HUDSNOTES_ENCRYPTION_KEY` di password manager. Kunci ini diperlukan untuk mendekripsi catatan pengguna dan harus bernilai sama saat deploy ke Vercel.
 
-### 3. Run Supabase SQL Schema
+### 3. Jalankan Skema SQL di Supabase
 
-1. Open **Supabase Dashboard -> SQL Editor -> New Query**.
-2. Copy the contents of [`supabase/schema.sql`](./supabase/schema.sql).
-3. Replace `'REPLACE_WITH_YOUR_HUDSNOTES_SESSION_SECRET'` on line 16 with your exact `HUDSNOTES_SESSION_SECRET` value (do **not** commit that replacement back to Git).
-4. Click **Run**. The script is 100% idempotent and safely creates tables, indexes, RLS policies, the `note-assets` bucket, and Realtime publications.
+1. Buka **Supabase Dashboard -> SQL Editor -> New Query**.
+2. Salin seluruh isi [`supabase/schema.sql`](./supabase/schema.sql).
+3. Ganti `'REPLACE_WITH_YOUR_HUDSNOTES_SESSION_SECRET'` pada baris 16 dengan nilai `HUDSNOTES_SESSION_SECRET` milikmu (jangan di-commit kembali ke Git).
+4. Klik **Run**. Skrip ini idempoten: aman dijalankan ulang untuk membuat tabel, indeks, kebijakan RLS, fungsi RPC berbagi catatan, bucket `note-assets`, dan publikasi Realtime.
 
-### 4. Enable Authentication & Google OAuth in Supabase
+### 4. Aktifkan Auth & Google OAuth di Supabase
 
-1. Go to **Supabase Dashboard -> Authentication -> URL Configuration**:
-   - **Site URL**: `https://your-app.vercel.app` (or `http://localhost:3000` for local dev).
-   - **Redirect URLs**: Add both:
-     - `http://localhost:3000/api/auth/callback`
-     - `https://your-app.vercel.app/api/auth/callback`
-2. Go to **Authentication -> Providers -> Email**:
-   - Enabled by default. Toggle **Confirm email** on or off depending on whether you want instant signup without email verification.
-3. **(Optional) Enable Google Sign-In / Sign-Up**:
-   - In [Google Cloud Console](https://console.cloud.google.com/apis/credentials), create an **OAuth 2.0 Client ID (Web Application)**.
-   - Add Authorized Redirect URI: `https://YOUR_PROJECT_REF.supabase.co/auth/v1/callback`.
-   - Copy **Client ID** and **Client Secret** into **Supabase Dashboard -> Authentication -> Providers -> Google**, then enable Google.
+1. Masuk ke **Authentication -> URL Configuration**:
+   - **Site URL**: `https://domain-vercel-kamu.vercel.app` (atau `http://localhost:3000` untuk lokal).
+   - **Redirect URLs**: tambahkan `http://localhost:3000/api/auth/callback` dan `https://domain-vercel-kamu.vercel.app/api/auth/callback`.
+2. Masuk ke **Authentication -> Providers -> Email**: aktif secara bawaan. Kamu bisa mematikan atau menyalakan **Confirm email** sesuai kebutuhan.
+3. **(Opsional) Login & Daftar dengan Google**:
+   - Buat **OAuth 2.0 Client ID (Web Application)** di [Google Cloud Console](https://console.cloud.google.com/apis/credentials).
+   - Tambahkan Authorized Redirect URI: `https://PROJECT_REF_KAMU.supabase.co/auth/v1/callback`.
+   - Salin **Client ID** dan **Client Secret** ke **Supabase Dashboard -> Authentication -> Providers -> Google**, lalu aktifkan.
 
-### 5. Run Locally
+### 5. Jalankan di Lokal
 
 ```bash
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000).
+Buka [http://localhost:3000](http://localhost:3000).
 
-### 6. Deploy to Vercel
+### 6. Deploy ke Vercel
 
-1. Import this GitHub repository in Vercel.
-2. Add the same environment variables (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_STORAGE_BUCKET`, `HUDSNOTES_SESSION_SECRET`, `HUDSNOTES_ENCRYPTION_KEY`) in **Vercel Project Settings -> Environment Variables**.
-3. Deploy and add your production Vercel domain to Supabase **Authentication -> URL Configuration -> Redirect URLs**.
+1. Impor repositori GitHub ini di dashboard Vercel.
+2. Masukkan 5 variabel lingkungan yang sama pada **Settings -> Environment Variables**.
+3. Deploy, lalu tambahkan domain produksi Vercel ke **Redirect URLs** di Supabase Authentication.
 
 ---
 
-## Keyboard Shortcuts
+## Pintasan Keyboard
 
-| Shortcut | Action |
+| Pintasan | Aksi |
 | :--- | :--- |
-| `Ctrl+K` | Open Command Palette |
-| `Ctrl+\` | Toggle Sidebar |
-| `Ctrl+Alt+N` | Create New Note |
-| `Ctrl+V` | Paste image or copied canvas objects |
-| `Ctrl+C` / `Ctrl+X` / `Ctrl+D` | Copy / Cut / Duplicate selected canvas objects |
-| `Ctrl+A` | Select all canvas objects (in Select mode) |
-| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / Redo strokes & shapes |
-| `Ctrl+Wheel` / `Ctrl+0` / `+` / `-` | Cursor-centered zoom & reset |
-| `Space + Drag` / Middle Mouse | Simultaneous 2D canvas pan |
-| `V` `T` `P` `H` `E` `R` `O` `A` | Select / Type / Pen / Highlighter / Eraser / Rect / Ellipse / Arrow |
-| `Arrow Keys` (+ `Shift`) | Nudge selected objects (`2px` / `12px`) |
+| `V` `P` `E` `H` `R` `O` `A` `T` | Pemilih objek / Pena / Penghapus / Stabilo / Kotak / Elips / Panah / Ketik |
+| `Ctrl+K` | Buka palet perintah cepat |
+| `Ctrl+\` | Sembunyikan atau tampilkan sidebar Pustaka |
+| `Ctrl+Alt+N` | Buat catatan baru |
+| `Ctrl+V` | Tempel gambar atau objek kanvas yang disalin |
+| `Ctrl+C` / `Ctrl+X` / `Ctrl+D` | Salin / Potong / Duplikat objek terpilih |
+| `Ctrl+A` | Pilih semua objek kanvas (saat di mode Pemilih) |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Urungkan / Ulangi coretan |
+| `Ctrl+Wheel` / `Ctrl+0` | Zoom presisi ke kursor / Reset ke 100% |
+| `Space + Seret` / Klik tengah | Geser kanvas 2 arah bebas |
+| `Tombol Panah` (+ `Shift`) | Geser halus objek terpilih (`2px` / `12px`) |
 
 ---
 
-## License
+## Lisensi
 
-MIT
+[MIT](./LICENSE) · Dibuat untuk kebebasan mencatat.

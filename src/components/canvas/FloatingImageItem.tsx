@@ -1,114 +1,257 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CanvasImageItem } from '@/types/note';
-import { CloseIcon, GripIcon } from '@/components/icons/Icons';
+import { CloseIcon, CopyIcon, GripIcon } from '@/components/icons/Icons';
+
+type ResizeDir = 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w';
 
 interface FloatingImageItemProps {
   item: CanvasImageItem;
   isInteractive: boolean;
+  zoom?: number;
   onChange: (next: CanvasImageItem) => void;
+  onDuplicate?: (item: CanvasImageItem) => void;
   onDelete: (id: string) => void;
 }
 
 export function FloatingImageItem({
   item,
   isInteractive,
+  zoom = 1,
   onChange,
+  onDuplicate,
   onDelete,
 }: FloatingImageItemProps) {
-  const [active, setActive] = useState(false);
+  const figureRef = useRef<HTMLElement>(null);
+  const naturalAspectRef = useRef<number | null>(null);
+  const [selected, setSelected] = useState(false);
+  const [liveSize, setLiveSize] = useState<{ w: number; h: number } | null>(null);
+
+  useEffect(() => {
+    if (!selected) return;
+    function onOutsideDown(e: PointerEvent) {
+      if (figureRef.current && !figureRef.current.contains(e.target as Node)) {
+        setSelected(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setSelected(false);
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        const active = document.activeElement as HTMLElement | null;
+        if (
+          active?.tagName === 'INPUT' ||
+          active?.tagName === 'TEXTAREA' ||
+          active?.isContentEditable
+        ) {
+          return;
+        }
+        e.preventDefault();
+        onDelete(item.id);
+      }
+    }
+    window.addEventListener('pointerdown', onOutsideDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onOutsideDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [item.id, onDelete, selected]);
 
   function startDrag(e: React.PointerEvent<HTMLElement>) {
-    if (!isInteractive) return;
+    if (!isInteractive || e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
+    setSelected(true);
     const startX = e.clientX;
     const startY = e.clientY;
     const origX = item.x;
     const origY = item.y;
-    setActive(true);
+    const scale = zoom > 0 ? zoom : 1;
 
     function onMove(ev: PointerEvent) {
+      const dx = (ev.clientX - startX) / scale;
+      const dy = (ev.clientY - startY) / scale;
+      if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
       onChange({
         ...item,
-        x: Math.max(8, Math.round(origX + (ev.clientX - startX))),
-        y: Math.max(8, Math.round(origY + (ev.clientY - startY))),
+        x: Math.max(8, Math.round(origX + dx)),
+        y: Math.max(8, Math.round(origY + dy)),
       });
     }
     function onUp() {
-      setActive(false);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     }
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }
 
-  function startResize(e: React.PointerEvent<HTMLButtonElement>) {
+  function startResize(dir: ResizeDir, e: React.PointerEvent<HTMLButtonElement>) {
     if (!isInteractive) return;
     e.preventDefault();
     e.stopPropagation();
+    setSelected(true);
+
     const startX = e.clientX;
-    const origW = item.width;
-    const aspect = item.height > 0 ? item.height / item.width : 0.75;
-    setActive(true);
+    const startY = e.clientY;
+    const origX = item.x;
+    const origY = item.y;
+    const origW = Math.max(60, item.width);
+    const origH = Math.max(48, item.height);
+    const aspect = origH / origW;
+    const scale = zoom > 0 ? zoom : 1;
+    const isCorner = dir === 'nw' || dir === 'ne' || dir === 'sw' || dir === 'se';
+    const minW = 72;
+    const minH = 54;
+    const maxW = 860;
+    const maxH = 1200;
+
+    setLiveSize({ w: Math.round(origW), h: Math.round(origH) });
 
     function onMove(ev: PointerEvent) {
-      const nextW = Math.min(760, Math.max(110, Math.round(origW + (ev.clientX - startX))));
+      const dx = (ev.clientX - startX) / scale;
+      const dy = (ev.clientY - startY) / scale;
+
+      let nextX = origX;
+      let nextY = origY;
+      let nextW = origW;
+      let nextH = origH;
+
+      if (isCorner && !ev.shiftKey) {
+        // Proportional corner scaling anchored to the opposite corner
+        const rawW = dir.includes('w') ? origW - dx : origW + dx;
+        const rawH = dir.includes('n') ? origH - dy : origH + dy;
+        const scaleByW = rawW / origW;
+        const scaleByH = rawH / origH;
+        const factor =
+          Math.abs(scaleByW - 1) >= Math.abs(scaleByH - 1) ? scaleByW : scaleByH;
+        const clampedW = Math.min(maxW, Math.max(minW, Math.round(origW * factor)));
+        const clampedH = Math.min(maxH, Math.max(minH, Math.round(clampedW * aspect)));
+        nextW = clampedW;
+        nextH = clampedH;
+        if (dir.includes('w')) nextX = Math.max(8, Math.round(origX + (origW - nextW)));
+        if (dir.includes('n')) nextY = Math.max(8, Math.round(origY + (origH - nextH)));
+      } else {
+        if (dir.includes('e')) {
+          nextW = Math.min(maxW, Math.max(minW, Math.round(origW + dx)));
+        }
+        if (dir.includes('w')) {
+          const clampedW = Math.min(maxW, Math.max(minW, Math.round(origW - dx)));
+          nextX = Math.max(8, Math.round(origX + (origW - clampedW)));
+          nextW = clampedW;
+        }
+        if (dir.includes('s')) {
+          nextH = Math.min(maxH, Math.max(minH, Math.round(origH + dy)));
+        }
+        if (dir.includes('n')) {
+          const clampedH = Math.min(maxH, Math.max(minH, Math.round(origH - dy)));
+          nextY = Math.max(8, Math.round(origY + (origH - clampedH)));
+          nextH = clampedH;
+        }
+      }
+
+      setLiveSize({ w: nextW, h: nextH });
       onChange({
         ...item,
+        x: nextX,
+        y: nextY,
         width: nextW,
-        height: Math.max(60, Math.round(nextW * aspect)),
+        height: nextH,
       });
     }
+
     function onUp() {
-      setActive(false);
+      setLiveSize(null);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     }
+
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }
+
+  function resetNaturalAspect() {
+    const ratio = naturalAspectRef.current;
+    if (!ratio || !Number.isFinite(ratio)) return;
+    onChange({
+      ...item,
+      height: Math.max(54, Math.round(item.width * ratio)),
+    });
+  }
+
+  const showControls = isInteractive && selected;
 
   return (
     <figure
+      ref={figureRef}
       style={{
         left: `${item.x}px`,
         top: `${item.y}px`,
         width: `${item.width}px`,
       }}
-      className={`absolute z-10 group rounded-[12px] select-none ${
+      className={`absolute z-15 rounded-[10px] select-none ${
         isInteractive ? 'pointer-events-auto' : 'pointer-events-none'
-      } ${active ? 'ring-2 ring-[var(--accent)]' : ''}`}
-      onClick={(e) => e.stopPropagation()}
+      } ${showControls ? 'ring-2 ring-[var(--accent)] z-25' : ''}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (isInteractive) setSelected(true);
+      }}
       onDoubleClick={(e) => e.stopPropagation()}
     >
-      {isInteractive && (
+      {/* Click-Only Floating Action Pill (never pops up on hover) */}
+      {showControls && (
         <div
-          className={`absolute -top-8 left-0 flex items-center gap-1 px-1.5 py-0.5 rounded-[8px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-sm transition-opacity ${
-            active ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-          }`}
+          data-print-hide="true"
+          className="absolute -top-10 left-1/2 -translate-x-1/2 z-30 flex items-center gap-0.5 px-1.5 py-1 rounded-[10px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-popover)] whitespace-nowrap"
         >
           <button
             type="button"
             onPointerDown={startDrag}
             aria-label="Geser gambar"
-            title="Geser posisi gambar"
-            className="w-6 h-6 inline-flex items-center justify-center rounded-[5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing"
+            data-tip="Geser posisi gambar"
+            className="w-7 h-7 inline-flex items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-grab active:cursor-grabbing"
           >
             <GripIcon size={13} />
           </button>
-          <span className="text-[11px] text-[var(--text-secondary)] px-1 max-w-[140px] truncate">
-            {item.alt || 'Gambar'}
-          </span>
+
+          {onDuplicate && (
+            <button
+              type="button"
+              onClick={() => onDuplicate(item)}
+              aria-label="Duplikat gambar"
+              data-tip="Duplikat gambar"
+              className="w-7 h-7 inline-flex items-center justify-center rounded-[6px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <CopyIcon size={13} />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={resetNaturalAspect}
+            aria-label="Kembalikan rasio asli gambar"
+            data-tip="Kembalikan rasio asli"
+            className="px-2 h-7 rounded-[6px] text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            Rasio asli
+          </button>
+
           <button
             type="button"
             onClick={() => onDelete(item.id)}
             aria-label="Hapus gambar"
-            className="w-6 h-6 inline-flex items-center justify-center rounded-[5px] text-[var(--text-secondary)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+            data-tip="Hapus gambar (Del)"
+            className="w-7 h-7 inline-flex items-center justify-center rounded-[6px] text-[var(--danger)] hover:bg-[var(--danger-soft)]"
           >
-            <CloseIcon size={12} />
+            <CloseIcon size={13} />
           </button>
         </div>
       )}
@@ -120,22 +263,97 @@ export function FloatingImageItem({
         width={item.width}
         height={item.height}
         draggable={false}
+        onLoad={(e) => {
+          const img = e.currentTarget;
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+            naturalAspectRef.current = img.naturalHeight / img.naturalWidth;
+          }
+        }}
         onPointerDown={startDrag}
-        className={`w-full h-auto block rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] ${
-          isInteractive ? 'cursor-grab active:cursor-grabbing' : ''
+        style={{ height: `${item.height}px` }}
+        className={`w-full block object-cover rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] ${
+          isInteractive ? (selected ? 'cursor-move' : 'cursor-pointer') : ''
         }`}
       />
 
-      {isInteractive && (
-        <button
-          type="button"
-          onPointerDown={startResize}
-          aria-label="Ubah ukuran gambar"
-          title="Tarik sudut untuk ubah ukuran"
-          className={`absolute -bottom-2 -right-2 w-5 h-5 rounded-full bg-[var(--accent)] border-2 border-[var(--bg-canvas)] transition-opacity cursor-nwse-resize ${
-            active ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-          }`}
-        />
+      {/* 8 Resize Handles (4 Circular Corners + 4 Edge Pills) */}
+      {showControls && (
+        <div data-print-hide="true">
+          {/* 4 Circular Corner Handles (Proportional Scaling) */}
+          <button
+            type="button"
+            onPointerDown={(e) => startResize('nw', e)}
+            aria-label="Ubah ukuran dari sudut kiri atas"
+            data-tip="Tarik sudut untuk ubah skala (Shift = bebas)"
+            className="absolute -top-2 -left-2 w-4 h-4 rounded-full bg-[var(--bg-elevated)] border-2 border-[var(--accent)] shadow-sm hover:scale-125 transition-transform cursor-nwse-resize"
+          />
+          <button
+            type="button"
+            onPointerDown={(e) => startResize('ne', e)}
+            aria-label="Ubah ukuran dari sudut kanan atas"
+            data-tip="Tarik sudut untuk ubah skala (Shift = bebas)"
+            className="absolute -top-2 -right-2 w-4 h-4 rounded-full bg-[var(--bg-elevated)] border-2 border-[var(--accent)] shadow-sm hover:scale-125 transition-transform cursor-nesw-resize"
+          />
+          <button
+            type="button"
+            onPointerDown={(e) => startResize('sw', e)}
+            aria-label="Ubah ukuran dari sudut kiri bawah"
+            data-tip="Tarik sudut untuk ubah skala (Shift = bebas)"
+            className="absolute -bottom-2 -left-2 w-4 h-4 rounded-full bg-[var(--bg-elevated)] border-2 border-[var(--accent)] shadow-sm hover:scale-125 transition-transform cursor-nesw-resize"
+          />
+          <button
+            type="button"
+            onPointerDown={(e) => startResize('se', e)}
+            aria-label="Ubah ukuran gambar"
+            data-tip="Tarik sudut untuk ubah skala (Shift = bebas)"
+            className="absolute -bottom-2 -right-2 w-4 h-4 rounded-full bg-[var(--bg-elevated)] border-2 border-[var(--accent)] shadow-sm hover:scale-125 transition-transform cursor-nwse-resize"
+          />
+
+          {/* 4 Side Pill Handles (edge width/height crop & resize) */}
+          {item.width >= 100 && (
+            <>
+              <button
+                type="button"
+                onPointerDown={(e) => startResize('n', e)}
+                aria-label="Ubah tinggi dari atas"
+                data-tip="Tarik sisi atas untuk sesuaikan tinggi"
+                className="absolute -top-1.5 left-1/2 -translate-x-1/2 w-6 h-2.5 rounded-full bg-[var(--bg-elevated)] border-2 border-[var(--accent)] shadow-sm hover:scale-110 transition-transform cursor-ns-resize"
+              />
+              <button
+                type="button"
+                onPointerDown={(e) => startResize('s', e)}
+                aria-label="Ubah tinggi dari bawah"
+                data-tip="Tarik sisi bawah untuk sesuaikan tinggi"
+                className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-6 h-2.5 rounded-full bg-[var(--bg-elevated)] border-2 border-[var(--accent)] shadow-sm hover:scale-110 transition-transform cursor-ns-resize"
+              />
+            </>
+          )}
+          {item.height >= 80 && (
+            <>
+              <button
+                type="button"
+                onPointerDown={(e) => startResize('w', e)}
+                aria-label="Ubah lebar dari kiri"
+                data-tip="Tarik sisi kiri untuk sesuaikan lebar"
+                className="absolute top-1/2 -left-1.5 -translate-y-1/2 w-2.5 h-6 rounded-full bg-[var(--bg-elevated)] border-2 border-[var(--accent)] shadow-sm hover:scale-110 transition-transform cursor-ew-resize"
+              />
+              <button
+                type="button"
+                onPointerDown={(e) => startResize('e', e)}
+                aria-label="Ubah lebar dari kanan"
+                data-tip="Tarik sisi kanan untuk sesuaikan lebar"
+                className="absolute top-1/2 -right-1.5 -translate-y-1/2 w-2.5 h-6 rounded-full bg-[var(--bg-elevated)] border-2 border-[var(--accent)] shadow-sm hover:scale-110 transition-transform cursor-ew-resize"
+              />
+            </>
+          )}
+
+          {/* Live Dimension Badge while Resizing */}
+          {liveSize && (
+            <div className="pointer-events-none absolute -bottom-8 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-[6px] bg-[var(--text-primary)] text-[var(--bg-canvas)] text-[10px] font-semibold tabular-nums shadow-sm whitespace-nowrap">
+              {liveSize.w} × {liveSize.h}
+            </div>
+          )}
+        </div>
       )}
     </figure>
   );

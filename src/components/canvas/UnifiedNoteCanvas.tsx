@@ -72,27 +72,39 @@ import {
   InkOverlayCanvas,
   type InkToolId,
   type MultiSelection,
+  type ResizeGroupSnapshot,
 } from '@/components/canvas/InkOverlayCanvas';
 import { useTheme } from '@/components/ThemeProvider';
 import {
   BulletListIcon,
   ChecklistIcon,
+  ClearHighlightIcon,
   CodeIcon,
   CopyIcon,
   CursorIcon,
   DownloadIcon,
   EraserIcon,
+  EraserPartialIcon,
+  EraserWholeIcon,
   FocusIcon,
   FolderIcon,
   HandPanIcon,
   HighlighterIcon,
   ImageIcon,
+  LassoIcon,
+  MarkerTipIcon,
+  MarqueeBoxIcon,
   MoreIcon,
   PdfIcon,
+  PencilTipIcon,
   PenIcon,
   PinIcon,
   PlusIcon,
   RedoIcon,
+  RenderStyleIcon,
+  SelectAllIcon,
+  ShapeFillIcon,
+  StabilizerIcon,
   RestoreIcon,
   ShapesIcon,
   ShareIcon,
@@ -300,6 +312,7 @@ export function UnifiedNoteCanvas({
   const [freshTextBoxId, setFreshTextBoxId] = useState<string | null>(null);
 
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [paperPickerOpen, setPaperPickerOpen] = useState(false);
   const [folderMenuOpen, setFolderMenuOpen] = useState(false);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -829,6 +842,11 @@ export function UnifiedNoteCanvas({
     lastMidX: number;
     lastMidY: number;
   } | null>(null);
+  const multiTouchActiveRef = useRef(false);
+  const cancelInkGestureRef = useRef<(() => void) | null>(null);
+  const registerCancelInkGesture = useCallback((fn: (() => void) | null) => {
+    cancelInkGestureRef.current = fn;
+  }, []);
   const panDragRef = useRef<{
     active: boolean;
     startX: number;
@@ -918,7 +936,13 @@ export function UnifiedNoteCanvas({
     }
 
     function onTouchStart(e: TouchEvent) {
-      if (e.touches.length === 2) {
+      if (e.touches.length >= 2) {
+        multiTouchActiveRef.current = true;
+        cancelInkGestureRef.current?.();
+        if (panDragRef.current) {
+          panDragRef.current = null;
+          setIsPanningDrag(false);
+        }
         const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
         const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
         pinchRef.current = {
@@ -931,10 +955,21 @@ export function UnifiedNoteCanvas({
     }
 
     function onTouchMove(e: TouchEvent) {
-      if (e.touches.length === 2 && pinchRef.current && pinchRef.current.dist > 10 && el) {
+      if (e.touches.length >= 2 && el) {
         e.preventDefault();
+        multiTouchActiveRef.current = true;
+        cancelInkGestureRef.current?.();
         const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
         const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        if (!pinchRef.current) {
+          pinchRef.current = {
+            dist: getTouchDist(e.touches),
+            startZoom: zoomRef.current,
+            lastMidX: midX,
+            lastMidY: midY,
+          };
+          return;
+        }
         // Simultaneous 2D pan while pinching!
         const panDx = pinchRef.current.lastMidX - midX;
         const panDy = pinchRef.current.lastMidY - midY;
@@ -943,8 +978,10 @@ export function UnifiedNoteCanvas({
         pinchRef.current.lastMidX = midX;
         pinchRef.current.lastMidY = midY;
 
-        const ratio = getTouchDist(e.touches) / pinchRef.current.dist;
-        scheduleSmoothZoom(pinchRef.current.startZoom * ratio, midX, midY);
+        if (pinchRef.current.dist > 10) {
+          const ratio = getTouchDist(e.touches) / pinchRef.current.dist;
+          scheduleSmoothZoom(pinchRef.current.startZoom * ratio, midX, midY);
+        }
       }
     }
 
@@ -952,18 +989,23 @@ export function UnifiedNoteCanvas({
       if (e.touches.length < 2) {
         pinchRef.current = null;
       }
+      if (e.touches.length === 0) {
+        multiTouchActiveRef.current = false;
+      }
     }
 
     el.addEventListener('wheel', onWheel, { passive: false });
-    el.addEventListener('touchstart', onTouchStart, { passive: true });
-    el.addEventListener('touchmove', onTouchMove, { passive: false });
-    el.addEventListener('touchend', onTouchEnd);
+    el.addEventListener('touchstart', onTouchStart, { capture: true, passive: true });
+    el.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
+    el.addEventListener('touchend', onTouchEnd, { capture: true });
+    el.addEventListener('touchcancel', onTouchEnd, { capture: true });
     return () => {
       if (zoomRafRef.current !== null) cancelAnimationFrame(zoomRafRef.current);
       el.removeEventListener('wheel', onWheel);
-      el.removeEventListener('touchstart', onTouchStart);
-      el.removeEventListener('touchmove', onTouchMove);
-      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchstart', onTouchStart, { capture: true });
+      el.removeEventListener('touchmove', onTouchMove, { capture: true });
+      el.removeEventListener('touchend', onTouchEnd, { capture: true });
+      el.removeEventListener('touchcancel', onTouchEnd, { capture: true });
     };
   }, [scheduleSmoothZoom]);
 
@@ -999,7 +1041,7 @@ export function UnifiedNoteCanvas({
   // Simultaneous 2D Drag Panning via Hand mode, Space+Drag, or Middle Mouse button
   function handleMainPointerDownCapture(e: React.PointerEvent<HTMLElement>) {
     const el = scrollRef.current;
-    if (!el) return;
+    if (!el || multiTouchActiveRef.current) return;
     const wantsPan =
       e.button === 1 || (e.button === 0 && (isPanMode || spaceHeld));
     if (!wantsPan) return;
@@ -1049,23 +1091,96 @@ export function UnifiedNoteCanvas({
     (
       fromBox: RectBox,
       toBox: RectBox,
-      snapshot: SketchElement[],
+      snapshot: ResizeGroupSnapshot,
       commitHistory: boolean
     ) => {
       if (commitHistory) {
-        setUndoStack((u) => [...u.slice(-39), snapshot]);
-        setRedoStack([]);
+        if (selection.strokeIds.length > 0) {
+          setUndoStack((u) => [...u.slice(-39), snapshot.strokes]);
+          setRedoStack([]);
+        }
         return;
       }
       const strokeSet = new Set(selection.strokeIds);
+      const imageSet = new Set(selection.imageIds);
+      const tableSet = new Set(selection.tableIds);
+      const textBoxSet = new Set(selection.textBoxIds);
+
+      const safeFromW = Math.max(1, fromBox.w);
+      const safeFromH = Math.max(1, fromBox.h);
+      const sx = toBox.w / safeFromW;
+      const sy = toBox.h / safeFromH;
+
       emitDoc((prev) => ({
         ...prev,
-        strokes: snapshot.map((s) =>
-          strokeSet.has(s.id) ? scaleElementInBox(s, fromBox, toBox) : s
-        ),
+        strokes:
+          strokeSet.size > 0
+            ? snapshot.strokes.map((s) =>
+                strokeSet.has(s.id) ? scaleElementInBox(s, fromBox, toBox) : s
+              )
+            : prev.strokes,
+        images:
+          imageSet.size > 0
+            ? snapshot.images.map((img) => {
+                if (!imageSet.has(img.id)) return img;
+                const nx = toBox.x + (img.x - fromBox.x) * sx;
+                const ny = toBox.y + (img.y - fromBox.y) * sy;
+                const nw = Math.min(860, Math.max(56, Math.round(img.width * sx)));
+                const nh = Math.min(1200, Math.max(44, Math.round(img.height * sy)));
+                return {
+                  ...img,
+                  x: Math.max(8, Math.round(nx)),
+                  y: Math.max(8, Math.round(ny)),
+                  width: nw,
+                  height: nh,
+                };
+              })
+            : prev.images,
+        tables:
+          tableSet.size > 0
+            ? snapshot.tables.map((tbl) => {
+                if (!tableSet.has(tbl.id)) return tbl;
+                const nx = toBox.x + (tbl.x - fromBox.x) * sx;
+                const ny = toBox.y + (tbl.y - fromBox.y) * sy;
+                const nw = Math.min(840, Math.max(200, Math.round(tbl.width * sx)));
+                return {
+                  ...tbl,
+                  x: Math.max(8, Math.round(nx)),
+                  y: Math.max(8, Math.round(ny)),
+                  width: nw,
+                };
+              })
+            : prev.tables,
+        textBoxes:
+          textBoxSet.size > 0
+            ? snapshot.textBoxes.map((tb) => {
+                if (!textBoxSet.has(tb.id)) return tb;
+                const nx = toBox.x + (tb.x - fromBox.x) * sx;
+                const ny = toBox.y + (tb.y - fromBox.y) * sy;
+                const nw = Math.min(720, Math.max(64, Math.round(tb.width * sx)));
+                const fontFactor = Math.sqrt(Math.max(0.15, sx * sy));
+                const nextFont = Math.min(
+                  72,
+                  Math.max(11, Math.round(tb.fontSize * fontFactor))
+                );
+                return {
+                  ...tb,
+                  x: Math.max(8, Math.round(nx)),
+                  y: Math.max(8, Math.round(ny)),
+                  width: nw,
+                  fontSize: nextFont,
+                };
+              })
+            : prev.textBoxes,
       }));
     },
-    [emitDoc, selection.strokeIds]
+    [
+      emitDoc,
+      selection.imageIds,
+      selection.strokeIds,
+      selection.tableIds,
+      selection.textBoxIds,
+    ]
   );
 
   const handleRestyleSelectedWidth = useCallback(
@@ -1428,6 +1543,7 @@ export function UnifiedNoteCanvas({
     function onPointerDown(e: MouseEvent) {
       if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
         setMoreMenuOpen(false);
+        setPaperPickerOpen(false);
       }
       if (folderMenuRef.current && !folderMenuRef.current.contains(e.target as Node)) {
         setFolderMenuOpen(false);
@@ -1437,9 +1553,7 @@ export function UnifiedNoteCanvas({
     return () => window.removeEventListener('mousedown', onPointerDown);
   }, [folderMenuOpen, moreMenuOpen]);
 
-  function cyclePaper() {
-    const order: SketchPaperStyle[] = ['blank', 'dots', 'lines', 'grid'];
-    const next = order[(order.indexOf(unified.paper) + 1) % order.length];
+  function selectPaperStyle(next: SketchPaperStyle) {
     emitDoc((prev) => ({ ...prev, paper: next }));
   }
 
@@ -1625,11 +1739,11 @@ export function UnifiedNoteCanvas({
           role="toolbar"
           aria-label="Pengaturan alat aktif"
           aria-orientation={isToolbarVertical ? 'vertical' : 'horizontal'}
-          className={`pointer-events-auto bg-[var(--bg-elevated)] flex items-center ${
+          className={`pointer-events-auto no-scrollbar bg-[var(--bg-elevated)] flex items-center ${
             isToolbarVertical
               ? isToolbarPinned
-                ? 'flex-col h-full w-[54px] overflow-y-auto py-2 px-1 gap-1.5 justify-start sm:justify-center'
-                : 'flex-col max-h-full w-[54px] overflow-y-auto rounded-[13px] border border-[var(--border-subtle)] shadow-[var(--shadow-float)] py-2 px-1 gap-1.5'
+                ? 'flex-col h-full w-[48px] overflow-y-auto py-2 px-1 gap-1.5 justify-start sm:justify-center'
+                : 'flex-col max-h-full w-[48px] overflow-y-auto rounded-[14px] border border-[var(--border-subtle)] shadow-[var(--shadow-float)] py-2 px-1 gap-1.5'
               : isToolbarPinned
                 ? 'flex-row w-full max-w-full overflow-x-auto px-2.5 py-1.5 gap-2 justify-start sm:justify-center'
                 : 'flex-row max-w-full overflow-x-auto rounded-[13px] border border-[var(--border-subtle)] shadow-[var(--shadow-float)] px-2.5 py-1.5 gap-2'
@@ -1642,24 +1756,33 @@ export function UnifiedNoteCanvas({
                 role="group"
                 aria-label="Jenis pena"
               >
-                {PEN_PRESETS.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    aria-pressed={penPreset === p.id}
-                    title={p.label}
-                    onClick={() => setPenPreset(p.id)}
-                    className={`rounded-[7px] font-medium transition-colors shrink-0 ${
-                      isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'px-2 h-7 text-xs'
-                    } ${
-                      penPreset === p.id
-                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                    }`}
-                  >
-                    {isToolbarVertical ? p.label.slice(0, 4) : p.label}
-                  </button>
-                ))}
+                {PEN_PRESETS.map((p) => {
+                  const PresetIcon =
+                    p.id === 'pen'
+                      ? PenIcon
+                      : p.id === 'marker'
+                        ? MarkerTipIcon
+                        : PencilTipIcon;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      aria-label={p.label}
+                      aria-pressed={penPreset === p.id}
+                      data-tip={`Jenis ujung: ${p.label}`}
+                      onClick={() => setPenPreset(p.id)}
+                      className={`inline-flex items-center justify-center rounded-[8px] transition-colors shrink-0 ${
+                        isToolbarVertical ? 'w-9 h-8' : 'w-8 h-7'
+                      } ${
+                        penPreset === p.id
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <PresetIcon size={15} />
+                    </button>
+                  );
+                })}
               </div>
               <span aria-hidden="true" className={secondaryDividerClass} />
             </>
@@ -1670,23 +1793,17 @@ export function UnifiedNoteCanvas({
               <button
                 type="button"
                 onClick={cycleStabilizer}
-                title={`Stabilizer: ${STABILIZER_LABELS[stabilizer]} (klik untuk ubah, tahan Shift untuk garis lurus)`}
-                className={`rounded-[7px] font-medium border transition-colors shrink-0 ${
-                  isToolbarVertical ? 'w-11 py-1 px-0.5 text-[10px] leading-tight text-center' : 'px-2 h-7 text-xs'
+                aria-label={`Stabilizer ${STABILIZER_LABELS[stabilizer]}`}
+                data-tip={`Stabilizer: ${STABILIZER_LABELS[stabilizer]} (klik ubah · Shift = garis lurus)`}
+                className={`inline-flex items-center justify-center rounded-[8px] border transition-colors shrink-0 ${
+                  isToolbarVertical ? 'w-9 h-8' : 'w-8 h-7'
                 } ${
                   stabilizer !== 'off'
-                    ? 'bg-[var(--accent-soft)] border-[var(--accent)]/40 text-[var(--accent)] font-semibold'
-                    : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                    ? 'bg-[var(--accent-soft)] border-[var(--accent)]/40 text-[var(--accent)]'
+                    : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                {isToolbarVertical ? (
-                  <>
-                    <span className="block text-[9px] opacity-75">Stb</span>
-                    <span>{STABILIZER_LABELS[stabilizer]}</span>
-                  </>
-                ) : (
-                  `Stabil: ${STABILIZER_LABELS[stabilizer]}`
-                )}
+                <StabilizerIcon level={stabilizer} size={15} />
               </button>
               <span aria-hidden="true" className={secondaryDividerClass} />
             </>
@@ -1701,33 +1818,35 @@ export function UnifiedNoteCanvas({
               >
                 <button
                   type="button"
+                  aria-label="Hapus sebagian coretan"
                   aria-pressed={eraserMode === 'partial'}
-                  title="Hapus sebagian coretan"
+                  data-tip="Penghapus Sebagian (potong area coretan)"
                   onClick={() => setEraserMode('partial')}
-                  className={`rounded-[7px] font-medium transition-colors shrink-0 ${
-                    isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'px-2.5 h-7 text-xs'
+                  className={`inline-flex items-center justify-center rounded-[8px] transition-colors shrink-0 ${
+                    isToolbarVertical ? 'w-9 h-8' : 'w-8 h-7'
                   } ${
                     eraserMode === 'partial'
-                      ? 'bg-[var(--accent)] text-[var(--text-on-accent)] font-semibold'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                      ? 'bg-[var(--accent)] text-[var(--text-on-accent)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  {isToolbarVertical ? 'Sebag.' : 'Sebagian'}
+                  <EraserPartialIcon size={15} />
                 </button>
                 <button
                   type="button"
+                  aria-label="Hapus seluruh goresan"
                   aria-pressed={eraserMode === 'stroke'}
-                  title="Hapus seluruh goresan sekaligus"
+                  data-tip="Penghapus Seluruh (hapus satu goresan penuh)"
                   onClick={() => setEraserMode('stroke')}
-                  className={`rounded-[7px] font-medium transition-colors shrink-0 ${
-                    isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'px-2.5 h-7 text-xs'
+                  className={`inline-flex items-center justify-center rounded-[8px] transition-colors shrink-0 ${
+                    isToolbarVertical ? 'w-9 h-8' : 'w-8 h-7'
                   } ${
                     eraserMode === 'stroke'
-                      ? 'bg-[var(--accent)] text-[var(--text-on-accent)] font-semibold'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                      ? 'bg-[var(--accent)] text-[var(--text-on-accent)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  {isToolbarVertical ? 'Penuh' : 'Seluruh'}
+                  <EraserWholeIcon size={15} />
                 </button>
               </div>
               <span aria-hidden="true" className={secondaryDividerClass} />
@@ -1735,14 +1854,14 @@ export function UnifiedNoteCanvas({
                 className={`inline-flex items-center shrink-0 ${
                   isToolbarVertical ? 'flex-col gap-1.5 py-0.5' : 'gap-2'
                 }`}
-                title="Ukuran penghapus"
+                data-tip={`Ukuran penghapus: ${eraserRadius}px`}
               >
                 <span
                   aria-hidden="true"
                   className="rounded-full border border-[var(--danger)] bg-[var(--danger)]/20 shrink-0"
                   style={{
-                    width: `${Math.min(20, Math.max(7, Math.round(eraserRadius / 2.6)))}px`,
-                    height: `${Math.min(20, Math.max(7, Math.round(eraserRadius / 2.6)))}px`,
+                    width: `${Math.min(18, Math.max(7, Math.round(eraserRadius / 2.6)))}px`,
+                    height: `${Math.min(18, Math.max(7, Math.round(eraserRadius / 2.6)))}px`,
                   }}
                 />
                 <input
@@ -1760,7 +1879,7 @@ export function UnifiedNoteCanvas({
                   }
                   className={
                     isToolbarVertical
-                      ? 'h-24 w-4 accent-[var(--accent)] cursor-pointer'
+                      ? 'h-20 w-4 accent-[var(--accent)] cursor-pointer'
                       : 'w-24 sm:w-28 h-1.5 accent-[var(--accent)]'
                   }
                 />
@@ -1785,45 +1904,47 @@ export function UnifiedNoteCanvas({
               >
                 <button
                   type="button"
+                  aria-label="Seleksi Lasso bebas"
                   aria-pressed={selectMode === 'lasso'}
-                  title="Seleksi Lasso bebas"
+                  data-tip="Seleksi Lasso bebas"
                   onClick={() => setSelectMode('lasso')}
-                  className={`rounded-[7px] font-medium transition-colors shrink-0 ${
-                    isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'px-2.5 h-7 text-xs'
+                  className={`inline-flex items-center justify-center rounded-[8px] transition-colors shrink-0 ${
+                    isToolbarVertical ? 'w-9 h-8' : 'w-8 h-7'
                   } ${
                     selectMode === 'lasso'
-                      ? 'bg-[var(--accent)] text-[var(--text-on-accent)] font-semibold'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                      ? 'bg-[var(--accent)] text-[var(--text-on-accent)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  Lasso
+                  <LassoIcon size={15} />
                 </button>
                 <button
                   type="button"
+                  aria-label="Seleksi Kotak"
                   aria-pressed={selectMode === 'box'}
-                  title="Seleksi Kotak"
+                  data-tip="Seleksi Kotak (Marquee)"
                   onClick={() => setSelectMode('box')}
-                  className={`rounded-[7px] font-medium transition-colors shrink-0 ${
-                    isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'px-2.5 h-7 text-xs'
+                  className={`inline-flex items-center justify-center rounded-[8px] transition-colors shrink-0 ${
+                    isToolbarVertical ? 'w-9 h-8' : 'w-8 h-7'
                   } ${
                     selectMode === 'box'
-                      ? 'bg-[var(--accent)] text-[var(--text-on-accent)] font-semibold'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                      ? 'bg-[var(--accent)] text-[var(--text-on-accent)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  Kotak
+                  <MarqueeBoxIcon size={15} />
                 </button>
               </div>
               <button
                 type="button"
                 onClick={handleSelectAllObjects}
                 aria-label="Pilih semua"
-                title="Pilih semua objek (Ctrl+A)"
-                className={`rounded-[7px] font-medium border border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0 ${
-                  isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'px-2 h-7 text-xs'
+                data-tip="Pilih semua objek di halaman (Ctrl+A)"
+                className={`inline-flex items-center justify-center rounded-[8px] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0 ${
+                  isToolbarVertical ? 'w-9 h-8' : 'w-8 h-7'
                 }`}
               >
-                {isToolbarVertical ? 'Semua' : 'Pilih semua'}
+                <SelectAllIcon size={15} />
               </button>
               <span aria-hidden="true" className={secondaryDividerClass} />
             </>
@@ -1845,7 +1966,7 @@ export function UnifiedNoteCanvas({
                       type="button"
                       aria-label={swatch.label}
                       aria-pressed={active}
-                      title={swatch.label}
+                      data-tip={`Warna: ${swatch.label}`}
                       onClick={() => {
                         setStrokeColor(swatch.id);
                         if (mode === 'select' && selection.strokeIds.length > 0) {
@@ -1870,7 +1991,7 @@ export function UnifiedNoteCanvas({
                   type="button"
                   aria-label="Buka 24 warna dan warna kustom"
                   aria-expanded={showColorPopover}
-                  title="24 warna & kustom"
+                  data-tip="Palet 24 warna & warna kustom"
                   onClick={() => {
                     setShowShapePopover(false);
                     setShowLayoutMenu(false);
@@ -1902,14 +2023,14 @@ export function UnifiedNoteCanvas({
                   className={`inline-flex items-center shrink-0 ${
                     isToolbarVertical ? 'flex-col gap-1.5 py-0.5' : 'gap-2'
                   }`}
-                  title="Ketebalan goresan"
+                  data-tip={`Ketebalan goresan: ${strokeWidth}px`}
                 >
                   <span
                     aria-hidden="true"
                     className="rounded-full shrink-0 border border-black/15"
                     style={{
-                      width: `${Math.min(20, Math.max(4, Math.round(strokeWidth + 2)))}px`,
-                      height: `${Math.min(20, Math.max(4, Math.round(strokeWidth + 2)))}px`,
+                      width: `${Math.min(18, Math.max(4, Math.round(strokeWidth + 2)))}px`,
+                      height: `${Math.min(18, Math.max(4, Math.round(strokeWidth + 2)))}px`,
                       backgroundColor: resolvedCurrentColor,
                     }}
                   />
@@ -1934,7 +2055,7 @@ export function UnifiedNoteCanvas({
                     }
                     className={
                       isToolbarVertical
-                        ? 'h-24 w-4 accent-[var(--accent)] cursor-pointer'
+                        ? 'h-20 w-4 accent-[var(--accent)] cursor-pointer'
                         : 'w-24 sm:w-28 h-1.5 accent-[var(--accent)]'
                     }
                   />
@@ -1953,17 +2074,18 @@ export function UnifiedNoteCanvas({
                     <button
                       type="button"
                       onClick={handleToggleSelectedFill}
+                      aria-label={shapeFilled ? 'Ubah isi bentuk ke polos' : 'Isi warna bentuk'}
                       aria-pressed={shapeFilled}
-                      title="Isi warna shape yang dipilih"
-                      className={`rounded-[7px] font-medium border transition-colors shrink-0 ${
-                        isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'px-2 h-7 text-xs'
+                      data-tip={`Isi bentuk: ${shapeFilled ? 'Berwarna (klik jadi Polos)' : 'Polos (klik jadi Berwarna)'}`}
+                      className={`inline-flex items-center justify-center rounded-[8px] border transition-colors shrink-0 ${
+                        isToolbarVertical ? 'w-9 h-8' : 'w-8 h-7'
                       } ${
                         shapeFilled
-                          ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)] font-semibold'
+                          ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
                           : 'border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                       }`}
                     >
-                      {isToolbarVertical ? (shapeFilled ? 'Isi' : 'Polos') : `Isi: ${shapeFilled ? 'Berwarna' : 'Polos'}`}
+                      <ShapeFillIcon filled={shapeFilled} size={15} />
                     </button>
                   </>
                 )}
@@ -1980,12 +2102,13 @@ export function UnifiedNoteCanvas({
                           renderStyle: prev.renderStyle === 'sketch' ? 'clean' : 'sketch',
                         }))
                       }
-                      title="Ubah gaya Excalidraw sketsa atau rapi"
-                      className={`rounded-[7px] font-bold border border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] font-comic-note shrink-0 ${
-                        isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'px-2 h-7 text-xs'
+                      aria-label={`Gaya gambar: ${unified.renderStyle === 'sketch' ? 'Sketsa' : 'Rapi'}`}
+                      data-tip={`Gaya garis: ${unified.renderStyle === 'sketch' ? 'Sketsa tangan (klik jadi Rapi)' : 'Rapi geometris (klik jadi Sketsa)'}`}
+                      className={`inline-flex items-center justify-center rounded-[8px] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0 ${
+                        isToolbarVertical ? 'w-9 h-8' : 'w-8 h-7'
                       }`}
                     >
-                      {unified.renderStyle === 'sketch' ? 'Sketsa' : 'Rapi'}
+                      <RenderStyleIcon sketch={unified.renderStyle === 'sketch'} size={15} />
                     </button>
                   </>
                 )}
@@ -1999,20 +2122,20 @@ export function UnifiedNoteCanvas({
             onClick={handleUndoInk}
             disabled={undoStack.length === 0}
             aria-label="Urungkan coretan"
-            title="Urungkan (Ctrl+Z)"
-            className="w-7 h-7 inline-flex items-center justify-center rounded-[7px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 shrink-0"
+            data-tip="Urungkan coretan (Ctrl+Z)"
+            className="w-8 h-8 inline-flex items-center justify-center rounded-[8px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35 shrink-0"
           >
-            <UndoIcon size={14} />
+            <UndoIcon size={15} />
           </button>
           <button
             type="button"
             onClick={handleRedoInk}
             disabled={redoStack.length === 0}
             aria-label="Ulangi coretan"
-            title="Ulangi (Ctrl+Shift+Z)"
-            className="w-7 h-7 inline-flex items-center justify-center rounded-[7px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 shrink-0"
+            data-tip="Ulangi coretan (Ctrl+Shift+Z)"
+            className="w-8 h-8 inline-flex items-center justify-center rounded-[8px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35 shrink-0"
           >
-            <RedoIcon size={14} />
+            <RedoIcon size={15} />
           </button>
         </div>
       )}
@@ -2022,11 +2145,11 @@ export function UnifiedNoteCanvas({
           role="toolbar"
           aria-label="Format teks"
           aria-orientation={isToolbarVertical ? 'vertical' : 'horizontal'}
-          className={`pointer-events-auto bg-[var(--bg-elevated)] flex items-center ${
+          className={`pointer-events-auto no-scrollbar bg-[var(--bg-elevated)] flex items-center ${
             isToolbarVertical
               ? isToolbarPinned
-                ? 'flex-col h-full w-[54px] overflow-y-auto py-2 px-1 gap-1 justify-start sm:justify-center'
-                : 'flex-col max-h-full w-[54px] overflow-y-auto rounded-[13px] border border-[var(--border-subtle)] shadow-[var(--shadow-float)] py-2 px-1 gap-1'
+                ? 'flex-col h-full w-[48px] overflow-y-auto py-2 px-1 gap-1 justify-start sm:justify-center'
+                : 'flex-col max-h-full w-[48px] overflow-y-auto rounded-[14px] border border-[var(--border-subtle)] shadow-[var(--shadow-float)] py-2 px-1 gap-1'
               : isToolbarPinned
                 ? 'flex-row w-full max-w-full overflow-x-auto px-2.5 py-1.5 gap-1 justify-start sm:justify-center'
                 : 'flex-row max-w-full overflow-x-auto rounded-[13px] border border-[var(--border-subtle)] shadow-[var(--shadow-float)] px-2.5 py-1.5 gap-1'
@@ -2059,16 +2182,16 @@ export function UnifiedNoteCanvas({
                     }
                   }}
                   style={{ fontFamily: font.cssValue }}
-                  title={`Font ${font.label}`}
+                  data-tip={`Gaya huruf: ${font.label}`}
                   className={`rounded-[7px] font-medium transition-colors shrink-0 ${
-                    isToolbarVertical ? 'w-11 h-7 text-[10px] px-0.5' : 'h-7 px-2 text-xs'
+                    isToolbarVertical ? 'w-9 h-7 text-[11px] px-0' : 'h-7 px-2 text-xs'
                   } ${
                     isSelected
                       ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  {font.label}
+                  {isToolbarVertical ? (font.id === 'mono' ? '</>' : 'Aa') : font.label}
                 </button>
               );
             })}
@@ -2090,7 +2213,7 @@ export function UnifiedNoteCanvas({
                   type="button"
                   aria-label={swatch.label}
                   aria-pressed={isActive}
-                  title={swatch.label}
+                  data-tip={swatch.label}
                   onClick={() =>
                     editor
                       .chain()
@@ -2115,12 +2238,13 @@ export function UnifiedNoteCanvas({
               type="button"
               onClick={() => editor.chain().focus().unsetHighlight().run()}
               aria-label="Hapus stabilo teks"
-              title="Hapus stabilo pada teks terpilih"
-              className={`rounded-[6px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] shrink-0 ${
-                isToolbarVertical ? 'w-11 h-6 text-[10px]' : 'h-6 px-1.5 text-[11px]'
+              data-tip="Hapus stabilo pada teks terpilih"
+              className={`inline-flex items-center justify-center rounded-[7px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] shrink-0 ${
+                isToolbarVertical ? 'w-8 h-7' : 'h-6 px-1.5 text-[11px] gap-1'
               }`}
             >
-              Polos
+              <ClearHighlightIcon size={14} />
+              {!isToolbarVertical && <span>Polos</span>}
             </button>
           </div>
 
@@ -2131,6 +2255,7 @@ export function UnifiedNoteCanvas({
             onClick={() => editor.chain().focus().toggleBold().run()}
             aria-label="Tebal"
             aria-pressed={editor.isActive('bold')}
+            data-tip="Tebal (Ctrl+B)"
             className={`min-w-[30px] h-7 px-2 rounded-[7px] text-xs font-bold shrink-0 ${
               editor.isActive('bold')
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
@@ -2144,6 +2269,7 @@ export function UnifiedNoteCanvas({
             onClick={() => editor.chain().focus().toggleItalic().run()}
             aria-label="Miring"
             aria-pressed={editor.isActive('italic')}
+            data-tip="Miring (Ctrl+I)"
             className={`min-w-[30px] h-7 px-2 rounded-[7px] text-xs italic font-serif shrink-0 ${
               editor.isActive('italic')
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
@@ -2157,6 +2283,7 @@ export function UnifiedNoteCanvas({
             onClick={() => editor.chain().focus().toggleUnderline().run()}
             aria-label="Garis bawah"
             aria-pressed={editor.isActive('underline')}
+            data-tip="Garis bawah (Ctrl+U)"
             className={`min-w-[30px] h-7 px-2 rounded-[7px] text-xs underline shrink-0 ${
               editor.isActive('underline')
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
@@ -2170,6 +2297,7 @@ export function UnifiedNoteCanvas({
             onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
             aria-label="Judul bagian"
             aria-pressed={editor.isActive('heading', { level: 2 })}
+            data-tip="Judul bagian (H2)"
             className={`min-w-[30px] h-7 px-2 rounded-[7px] text-xs font-bold shrink-0 ${
               editor.isActive('heading', { level: 2 })
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
@@ -2183,6 +2311,7 @@ export function UnifiedNoteCanvas({
             onClick={() => editor.chain().focus().toggleBulletList().run()}
             aria-label="Daftar poin"
             aria-pressed={editor.isActive('bulletList')}
+            data-tip="Daftar poin"
             className={`w-7 h-7 inline-flex items-center justify-center rounded-[7px] shrink-0 ${
               editor.isActive('bulletList')
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
@@ -2196,6 +2325,7 @@ export function UnifiedNoteCanvas({
             onClick={() => editor.chain().focus().toggleTaskList().run()}
             aria-label="Checklist tugas"
             aria-pressed={editor.isActive('taskList')}
+            data-tip="Checklist tugas"
             className={`w-7 h-7 inline-flex items-center justify-center rounded-[7px] shrink-0 ${
               editor.isActive('taskList')
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
@@ -2209,6 +2339,7 @@ export function UnifiedNoteCanvas({
             onClick={() => editor.chain().focus().toggleCodeBlock().run()}
             aria-label="Blok kode"
             aria-pressed={editor.isActive('codeBlock')}
+            data-tip="Blok kode"
             className={`w-7 h-7 inline-flex items-center justify-center rounded-[7px] shrink-0 ${
               editor.isActive('codeBlock')
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
@@ -2228,13 +2359,13 @@ export function UnifiedNoteCanvas({
 
   const pinnedEdgeClass = isToolbarPinned
     ? toolbarLayout.dock === 'top'
-      ? 'w-full bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] px-3 py-1.5 flex flex-row items-center justify-start sm:justify-center gap-0.5 overflow-x-auto shrink-0'
+      ? 'w-full no-scrollbar bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] px-3 py-1.5 flex flex-row items-center justify-start sm:justify-center gap-0.5 overflow-x-auto shrink-0'
       : toolbarLayout.dock === 'bottom'
-        ? 'w-full bg-[var(--bg-elevated)] border-t border-[var(--border-subtle)] px-3 py-1.5 pb-[max(0.4rem,env(safe-area-inset-bottom))] flex flex-row items-center justify-start sm:justify-center gap-0.5 overflow-x-auto shrink-0'
+        ? 'w-full no-scrollbar bg-[var(--bg-elevated)] border-t border-[var(--border-subtle)] px-3 py-1.5 pb-[max(0.4rem,env(safe-area-inset-bottom))] flex flex-row items-center justify-start sm:justify-center gap-0.5 overflow-x-auto shrink-0'
         : toolbarLayout.dock === 'left'
-          ? 'h-full bg-[var(--bg-elevated)] border-r border-[var(--border-subtle)] px-1.5 py-2 flex flex-col items-center justify-start sm:justify-center gap-0.5 overflow-y-auto shrink-0'
-          : 'h-full bg-[var(--bg-elevated)] border-l border-[var(--border-subtle)] px-1.5 py-2 flex flex-col items-center justify-start sm:justify-center gap-0.5 overflow-y-auto shrink-0'
-    : `floating-chrome pointer-events-auto rounded-[16px] flex items-center gap-0.5 ${
+          ? 'h-full no-scrollbar bg-[var(--bg-elevated)] border-r border-[var(--border-subtle)] px-1.5 py-2 flex flex-col items-center justify-start sm:justify-center gap-0.5 overflow-y-auto shrink-0'
+          : 'h-full no-scrollbar bg-[var(--bg-elevated)] border-l border-[var(--border-subtle)] px-1.5 py-2 flex flex-col items-center justify-start sm:justify-center gap-0.5 overflow-y-auto shrink-0'
+    : `floating-chrome no-scrollbar pointer-events-auto rounded-[16px] flex items-center gap-0.5 ${
         isToolbarVertical
           ? 'flex-col max-h-full overflow-y-auto px-1.5 py-2'
           : 'flex-row max-w-full overflow-x-auto px-2 py-1.5'
@@ -2265,6 +2396,118 @@ export function UnifiedNoteCanvas({
 
       <span aria-hidden="true" className={toolbarDividerClass} />
 
+      {/* 1. Selector (top/first before Pen & Eraser) */}
+      <button
+        type="button"
+        onClick={() => {
+          setMode(mode === 'select' ? 'type' : 'select');
+          setShowShapePopover(false);
+          setShowColorPopover(false);
+          setShowLayoutMenu(false);
+        }}
+        aria-pressed={mode === 'select'}
+        aria-label="Pilih dan geser banyak objek"
+        data-tip="Pemilih & Ubah Ukuran Objek (V)"
+        className={`w-[38px] h-[38px] inline-flex items-center justify-center rounded-[10px] shrink-0 transition-colors ${
+          mode === 'select'
+            ? 'bg-[var(--accent)] text-[var(--text-on-accent)]'
+            : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+        }`}
+      >
+        <CursorIcon size={16} />
+      </button>
+
+      {/* 2. Pen */}
+      <button
+        type="button"
+        onClick={() => {
+          setMode(mode === 'freehand' ? 'type' : 'freehand');
+          setShowShapePopover(false);
+          setShowColorPopover(false);
+          setShowLayoutMenu(false);
+        }}
+        aria-pressed={mode === 'freehand'}
+        aria-label="Pena coret bebas"
+        data-tip="Pena, Spidol & Pensil + Stabilizer (P)"
+        className={`w-[38px] h-[38px] inline-flex items-center justify-center rounded-[10px] shrink-0 transition-colors ${
+          mode === 'freehand'
+            ? 'bg-[var(--accent)] text-[var(--text-on-accent)]'
+            : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+        }`}
+      >
+        <PenIcon size={17} />
+      </button>
+
+      {/* 3. Eraser */}
+      <button
+        type="button"
+        onClick={() => {
+          setMode(mode === 'eraser' ? 'type' : 'eraser');
+          setShowShapePopover(false);
+          setShowColorPopover(false);
+          setShowLayoutMenu(false);
+        }}
+        aria-pressed={mode === 'eraser'}
+        aria-label="Penghapus coretan"
+        data-tip="Penghapus Sebagian & Seluruh (E)"
+        className={`w-[38px] h-[38px] inline-flex items-center justify-center rounded-[10px] shrink-0 transition-colors ${
+          mode === 'eraser'
+            ? 'bg-[var(--accent)] text-[var(--text-on-accent)]'
+            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+        }`}
+      >
+        <EraserIcon size={17} />
+      </button>
+
+      {/* 4. Highlighter */}
+      <button
+        type="button"
+        onClick={() => {
+          setMode(mode === 'highlighter' ? 'type' : 'highlighter');
+          setShowShapePopover(false);
+          setShowColorPopover(false);
+          setShowLayoutMenu(false);
+        }}
+        aria-pressed={mode === 'highlighter'}
+        aria-label="Stabilo"
+        data-tip="Stabilo coret di atas teks (H)"
+        className={`w-[38px] h-[38px] inline-flex items-center justify-center rounded-[10px] shrink-0 transition-colors ${
+          mode === 'highlighter'
+            ? 'bg-[var(--accent)] text-[var(--text-on-accent)]'
+            : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+        }`}
+      >
+        <HighlighterIcon size={17} />
+      </button>
+
+      {/* 5. Excalidraw Shapes */}
+      <button
+        type="button"
+        onClick={() => {
+          setShowColorPopover(false);
+          setShowLayoutMenu(false);
+          if (isShapeTool(mode)) {
+            setShowShapePopover((prev) => !prev);
+          } else {
+            setMode(lastShape);
+            setShowShapePopover(true);
+          }
+        }}
+        aria-pressed={isShapeTool(mode)}
+        aria-label="Bentuk dan panah Excalidraw"
+        data-tip="12 Bentuk & Panah Excalidraw (R, O, A)"
+        className={`w-[38px] h-[38px] inline-flex items-center justify-center rounded-[10px] shrink-0 transition-colors ${
+          isShapeTool(mode)
+            ? 'bg-[var(--accent)] text-[var(--text-on-accent)]'
+            : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+        }`}
+      >
+        <ShapesIcon size={17} />
+      </button>
+
+      <span aria-hidden="true" className={toolbarDividerClass} />
+
+      {/* 6. Normal Typing Mode */}
       <button
         type="button"
         onClick={() => {
@@ -2276,7 +2519,7 @@ export function UnifiedNoteCanvas({
         }}
         aria-pressed={mode === 'type'}
         aria-label="Mode ketik dan geser objek"
-        title="Ketik & edit normal (T / Esc)"
+        data-tip="Mode Ketik & edit normal (T / Esc)"
         className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] rounded-[10px] text-xs font-semibold shrink-0 transition-colors ${
           isToolbarVertical ? 'w-[38px] px-0' : 'px-3'
         } ${
@@ -2292,6 +2535,7 @@ export function UnifiedNoteCanvas({
         )}
       </button>
 
+      {/* 7. Freeform Anywhere Text Box */}
       <button
         type="button"
         onClick={() => {
@@ -2302,7 +2546,7 @@ export function UnifiedNoteCanvas({
         }}
         aria-pressed={mode === 'textbox'}
         aria-label="Taruh teks bebas di mana saja"
-        title="Klik mana saja di halaman untuk taruh teks bebas"
+        data-tip="Teks Bebas di mana saja di kanvas"
         className={`inline-flex items-center justify-center gap-1 min-h-[38px] rounded-[10px] text-xs font-medium shrink-0 transition-colors ${
           isToolbarVertical ? 'w-[38px] px-0' : 'px-2.5'
         } ${
@@ -2317,117 +2561,12 @@ export function UnifiedNoteCanvas({
 
       <span aria-hidden="true" className={toolbarDividerClass} />
 
-      <button
-        type="button"
-        onClick={() => {
-          setMode(mode === 'freehand' ? 'type' : 'freehand');
-          setShowShapePopover(false);
-          setShowColorPopover(false);
-          setShowLayoutMenu(false);
-        }}
-        aria-pressed={mode === 'freehand'}
-        aria-label="Pena coret bebas"
-        title="Pena, Spidol & Pensil dengan Stabilizer (P)"
-        className={`w-[38px] h-[38px] inline-flex items-center justify-center rounded-[10px] shrink-0 transition-colors ${
-          mode === 'freehand'
-            ? 'bg-[var(--accent)] text-[var(--text-on-accent)]'
-            : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-        }`}
-      >
-        <PenIcon size={17} />
-      </button>
-
-      <button
-        type="button"
-        onClick={() => {
-          setMode(mode === 'highlighter' ? 'type' : 'highlighter');
-          setShowShapePopover(false);
-          setShowColorPopover(false);
-          setShowLayoutMenu(false);
-        }}
-        aria-pressed={mode === 'highlighter'}
-        aria-label="Stabilo"
-        title="Stabilo di atas teks (H, tahan Shift untuk garis lurus)"
-        className={`w-[38px] h-[38px] inline-flex items-center justify-center rounded-[10px] shrink-0 transition-colors ${
-          mode === 'highlighter'
-            ? 'bg-[var(--accent)] text-[var(--text-on-accent)]'
-            : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-        }`}
-      >
-        <HighlighterIcon size={17} />
-      </button>
-
-      <button
-        type="button"
-        onClick={() => {
-          setShowColorPopover(false);
-          setShowLayoutMenu(false);
-          if (isShapeTool(mode)) {
-            setShowShapePopover((prev) => !prev);
-          } else {
-            setMode(lastShape);
-            setShowShapePopover(true);
-          }
-        }}
-        aria-pressed={isShapeTool(mode)}
-        aria-label="Bentuk dan panah Excalidraw"
-        title="12 pilihan bentuk & panah Excalidraw (R, O, A)"
-        className={`w-[38px] h-[38px] inline-flex items-center justify-center rounded-[10px] shrink-0 transition-colors ${
-          isShapeTool(mode)
-            ? 'bg-[var(--accent)] text-[var(--text-on-accent)]'
-            : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-        }`}
-      >
-        <ShapesIcon size={17} />
-      </button>
-
-      <button
-        type="button"
-        onClick={() => {
-          setMode(mode === 'select' ? 'type' : 'select');
-          setShowShapePopover(false);
-          setShowColorPopover(false);
-          setShowLayoutMenu(false);
-        }}
-        aria-pressed={mode === 'select'}
-        aria-label="Pilih dan geser banyak objek"
-        title="Lasso / Kotak multi-select (V)"
-        className={`w-[38px] h-[38px] inline-flex items-center justify-center rounded-[10px] shrink-0 transition-colors ${
-          mode === 'select'
-            ? 'bg-[var(--accent)] text-[var(--text-on-accent)]'
-            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-        }`}
-      >
-        <CursorIcon size={16} />
-      </button>
-
-      <button
-        type="button"
-        onClick={() => {
-          setMode(mode === 'eraser' ? 'type' : 'eraser');
-          setShowShapePopover(false);
-          setShowColorPopover(false);
-          setShowLayoutMenu(false);
-        }}
-        aria-pressed={mode === 'eraser'}
-        aria-label="Penghapus coretan"
-        title="Penghapus Sebagian & Seluruh (E)"
-        className={`w-[38px] h-[38px] inline-flex items-center justify-center rounded-[10px] shrink-0 transition-colors ${
-          mode === 'eraser'
-            ? 'bg-[var(--accent)] text-[var(--text-on-accent)]'
-            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-        }`}
-      >
-        <EraserIcon size={17} />
-      </button>
-
-      <span aria-hidden="true" className={toolbarDividerClass} />
-
+      {/* 8. Table, Image, Text Formatting (Aa) */}
       <button
         type="button"
         onClick={insertFloatingTable}
         aria-label="Sisipkan tabel Comic Sans"
-        title="Tambah tabel Comic Sans bebas geser"
+        data-tip="Sisipkan Tabel Comic Sans bebas geser"
         className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] rounded-[10px] text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0 transition-colors ${
           isToolbarVertical ? 'w-[38px] px-0' : 'px-2.5'
         }`}
@@ -2440,7 +2579,7 @@ export function UnifiedNoteCanvas({
         type="button"
         onClick={() => fileInputRef.current?.click()}
         aria-label="Sisipkan gambar"
-        title="Sisipkan gambar (atau paste Ctrl+V di mana saja)"
+        data-tip="Sisipkan Gambar (atau paste Ctrl+V)"
         className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] rounded-[10px] text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0 transition-colors ${
           isToolbarVertical ? 'w-[38px] px-0' : 'px-2.5'
         }`}
@@ -2460,7 +2599,7 @@ export function UnifiedNoteCanvas({
         }}
         aria-pressed={mode === 'type' && showFormatBar}
         aria-label="Opsi format teks"
-        title="Tampilkan format teks (B, I, Checklist, Kode)"
+        data-tip="Format Teks, Font & Stabilo (Aa)"
         className={`min-w-[38px] h-[38px] px-2 rounded-[10px] text-xs font-semibold shrink-0 transition-colors ${
           mode === 'type' && showFormatBar
             ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
@@ -2517,420 +2656,648 @@ export function UnifiedNoteCanvas({
         }}
       />
 
-      {/* Quiet Top Bar */}
-      <header
-        data-print-hide="true"
-        className="relative z-[60] flex items-center justify-between gap-2 px-3 sm:px-5 h-13 border-b border-[var(--border-subtle)]/70 shrink-0"
-      >
-        <div className="flex items-center gap-1.5 min-w-0">
-          {!isSharedView && (
-            <>
-              <button
-                ref={mobileMenuTriggerRef}
-                type="button"
-                onClick={onOpenMobileSidebar}
-                aria-label="Buka daftar catatan"
-                className="md:hidden inline-flex items-center gap-1.5 min-h-[40px] px-2.5 rounded-[10px] text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              >
-                <SidebarIcon size={17} />
-                <span>Catatan</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onToggleDesktopSidebar}
-                aria-expanded={isSidebarOpen}
-                aria-label={isSidebarOpen ? 'Sembunyikan sidebar' : 'Tampilkan sidebar'}
-                title="Sembunyikan / tampilkan sidebar (Ctrl+\)"
-                className="hidden md:inline-flex items-center justify-center w-9 h-9 rounded-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-              >
-                <SidebarIcon size={17} />
-              </button>
-            </>
-          )}
-
-          {!isSharedView && !note.isTrashed && (
-            <div ref={folderMenuRef} className="relative">
-              <button
-                type="button"
-                onClick={() => setFolderMenuOpen((prev) => !prev)}
-                aria-haspopup="menu"
-                aria-expanded={folderMenuOpen}
-                className="inline-flex items-center gap-1.5 min-h-[34px] px-2 sm:px-2.5 rounded-[8px] text-xs font-medium bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors max-w-[96px] sm:max-w-[150px]"
-              >
-                <FolderIcon size={13} className="shrink-0 text-[var(--accent)]" />
-                <span className="truncate">
-                  {activeFolder ? activeFolder.name : 'Tanpa folder'}
-                </span>
-              </button>
-
-              {folderMenuOpen && (
-                <div
-                  role="menu"
-                  aria-label="Pilih folder catatan"
-                  className="absolute left-0 mt-1.5 z-[60] w-52 rounded-[13px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-popover)] p-1.5 space-y-0.5"
+      {/* Quiet Responsive Top Bar (container-aware: zero overlap on mobile, tablet, or desktop) */}
+      <div data-print-hide="true" className="@container relative z-[60] shrink-0">
+        <header className="flex items-center justify-between gap-2 px-2.5 sm:px-4 h-13 border-b border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            {!isSharedView && (
+              <>
+                <button
+                  ref={mobileMenuTriggerRef}
+                  type="button"
+                  onClick={onOpenMobileSidebar}
+                  aria-label="Buka daftar catatan"
+                  title="Buka daftar catatan"
+                  className="md:hidden inline-flex items-center justify-center gap-1.5 min-w-[40px] h-10 px-2 @[460px]:px-2.5 rounded-[10px] text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
                 >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setFolderMenuOpen(false);
-                      onMoveFolder(null);
-                    }}
-                    className={`w-full min-h-[36px] px-2.5 rounded-[8px] text-left text-xs font-medium flex items-center justify-between hover:bg-[var(--bg-hover)] ${
-                      note.folderId === null
-                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
-                        : 'text-[var(--text-primary)]'
-                    }`}
+                  <SidebarIcon size={18} />
+                  <span className="hidden @[460px]:inline">Catatan</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleDesktopSidebar}
+                  aria-expanded={isSidebarOpen}
+                  aria-label={isSidebarOpen ? 'Sembunyikan sidebar' : 'Tampilkan sidebar'}
+                  title="Sembunyikan / tampilkan sidebar (Ctrl+\)"
+                  className="hidden md:inline-flex items-center justify-center w-9 h-9 rounded-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors shrink-0"
+                >
+                  <SidebarIcon size={17} />
+                </button>
+              </>
+            )}
+
+            {!isSharedView && !note.isTrashed && (
+              <div ref={folderMenuRef} className="relative min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setFolderMenuOpen((prev) => !prev)}
+                  aria-haspopup="menu"
+                  aria-expanded={folderMenuOpen}
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-2 @[520px]:px-2.5 rounded-[8px] text-xs font-medium bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors max-w-[116px] @[420px]:max-w-[144px] @[560px]:max-w-[168px]"
+                >
+                  <FolderIcon size={13} className="shrink-0 text-[var(--accent)]" />
+                  <span className="truncate">
+                    {activeFolder ? activeFolder.name : 'Tanpa folder'}
+                  </span>
+                </button>
+
+                {folderMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Pilih folder catatan"
+                    className="absolute left-0 mt-1.5 z-[60] w-52 max-w-[calc(100vw-24px)] max-h-[60dvh] overflow-y-auto rounded-[13px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-popover)] p-1.5 space-y-0.5"
                   >
-                    <span>Tanpa folder</span>
-                  </button>
-                  {flatFolderOptions.map(({ folder, depth }) => (
                     <button
-                      key={folder.id}
                       type="button"
                       role="menuitem"
-                      style={{ paddingLeft: `${10 + Math.min(depth, 4) * 14}px` }}
                       onClick={() => {
                         setFolderMenuOpen(false);
-                        onMoveFolder(folder.id);
+                        onMoveFolder(null);
                       }}
-                      className={`w-full min-h-[36px] pr-2.5 rounded-[8px] text-left text-xs font-medium flex items-center gap-1.5 hover:bg-[var(--bg-hover)] ${
-                        note.folderId === folder.id
+                      className={`w-full min-h-[38px] px-2.5 rounded-[8px] text-left text-xs font-medium flex items-center justify-between hover:bg-[var(--bg-hover)] ${
+                        note.folderId === null
                           ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
                           : 'text-[var(--text-primary)]'
                       }`}
                     >
-                      {depth > 0 && (
-                        <span aria-hidden="true" className="text-[var(--text-secondary)]">
-                          └
-                        </span>
-                      )}
-                      <FolderIcon size={13} className="shrink-0" />
-                      <span className="truncate">{folder.name}</span>
+                      <span>Tanpa folder</span>
                     </button>
-                  ))}
-                  {folders.length === 0 && (
-                    <p className="px-2.5 py-2 text-xs text-[var(--text-secondary)]">
-                      Buat folder dulu dari sidebar kiri.
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)] pl-0.5 sm:pl-1 truncate">
-            {saveStatus === 'saving' ? (
-              <span>Menyimpan...</span>
-            ) : saveStatus === 'error' ? (
-              <span className="inline-flex items-center gap-1.5 text-[var(--danger)] font-medium">
-                <span>Gagal</span>
-                <button
-                  type="button"
-                  onClick={onRetrySave}
-                  className="underline font-semibold"
-                >
-                  Ulangi
-                </button>
-              </span>
-            ) : isUploadingImage ? (
-              <span>Unggah...</span>
-            ) : (
-              <span className="hidden sm:inline">Tersimpan</span>
-            )}
-
-            {/* Live Realtime Presence Badge */}
-            {realtimeStatus === 'live' && (
-              <span
-                title={
-                  collaborators.length > 1
-                    ? `Aktif sekarang: ${collaborators.map((c) => c.name).join(', ')}`
-                    : 'Sinkronisasi realtime aktif di semua browser'
-                }
-                className="hidden md:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold shrink-0"
-              >
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                <span>
-                  {collaborators.length > 1
-                    ? `Live · ${collaborators.length} aktif`
-                    : 'Live'}
-                </span>
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0">
-          {/* Compact Mobile-Friendly Zoom + 2D Hand Pan Control */}
-          <div
-            aria-label="Zoom dan geser kanvas"
-            className="inline-flex items-center rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] overflow-hidden"
-          >
-            <button
-              type="button"
-              aria-pressed={isPanMode}
-              aria-label="Mode geser kanvas 2 arah"
-              title="Geser kanvas bebas kanan-kiri atas-bawah (atau tahan Space + seret / klik tengah mouse)"
-              onClick={() => setIsPanMode((prev) => !prev)}
-              className={`inline-flex items-center justify-center w-8 h-8 transition-colors border-r border-[var(--border-subtle)] ${
-                isPanMode || spaceHeld
-                  ? 'bg-[var(--accent)] text-[var(--text-on-accent)]'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <HandPanIcon size={14} />
-            </button>
-            <button
-              type="button"
-              aria-label="Perkecil kanvas"
-              onClick={() => applyZoomAtClientPoint(zoom - 0.15)}
-              className="hidden sm:inline-flex items-center justify-center w-7 h-8 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              -
-            </button>
-            <button
-              type="button"
-              aria-label="Reset zoom ke 100%"
-              onClick={() => applyZoomAtClientPoint(1)}
-              title="Cubit layar/trackpad untuk zoom ke kursor, klik untuk reset 100% (Ctrl+0)"
-              className="px-2 sm:px-1.5 h-8 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] tabular-nums"
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              aria-label="Perbesar kanvas"
-              onClick={() => applyZoomAtClientPoint(zoom + 0.15)}
-              className="hidden sm:inline-flex items-center justify-center w-7 h-8 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              +
-            </button>
-          </div>
-
-          {!readOnly && (
-            <button
-              type="button"
-              onClick={cyclePaper}
-              title="Ubah pola kertas halaman (Polos, Titik, Garis, Kotak)"
-              className="min-h-[34px] px-2 sm:px-2.5 rounded-[8px] text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            >
-              <span className="hidden lg:inline">Kertas: </span>
-              {paperLabel}
-            </button>
-          )}
-
-          {/* Export PDF Button */}
-          <button
-            type="button"
-            onClick={handleExportPdf}
-            aria-label="Ekspor catatan ke PDF"
-            title="Simpan / cetak catatan sebagai PDF tajam"
-            className="inline-flex items-center gap-1 min-h-[34px] px-2 sm:px-2.5 rounded-[8px] text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-          >
-            <PdfIcon size={14} className="text-[var(--accent)]" />
-            <span className="hidden sm:inline">PDF</span>
-          </button>
-
-          {/* Share & Multiplayer Button */}
-          {!isSharedView && !note.isTrashed && onOpenShare && (
-            <button
-              type="button"
-              onClick={onOpenShare}
-              aria-label="Bagikan catatan atau aktifkan multiplayer"
-              title="Bagikan catatan & kolaborasi realtime"
-              className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-[8px] text-xs font-semibold transition-colors ${
-                note.sharePermission !== 'private'
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/40'
-                  : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--text-on-accent)]'
-              }`}
-            >
-              <ShareIcon size={13} />
-              <span className="hidden sm:inline">
-                {note.sharePermission === 'edit'
-                  ? 'Multiplayer'
-                  : note.sharePermission === 'view'
-                    ? 'Dibagikan'
-                    : 'Bagikan'}
-              </span>
-            </button>
-          )}
-
-          {!isSharedView && !note.isTrashed && (
-            <>
-              <button
-                type="button"
-                onClick={onTogglePin}
-                aria-pressed={note.isPinned}
-                aria-label={note.isPinned ? 'Lepas sematan' : 'Sematkan catatan'}
-                title={note.isPinned ? 'Lepas sematan' : 'Sematkan'}
-                className={`w-9 h-9 inline-flex items-center justify-center rounded-[9px] transition-colors ${
-                  note.isPinned
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <PinIcon size={17} filled={note.isPinned} />
-              </button>
-
-              <button
-                type="button"
-                onClick={onToggleFocusMode}
-                aria-pressed={isFocusMode}
-                aria-label={isFocusMode ? 'Keluar mode fokus' : 'Mode fokus'}
-                title={isFocusMode ? 'Keluar mode fokus' : 'Mode fokus'}
-                className={`hidden lg:inline-flex w-9 h-9 items-center justify-center rounded-[9px] transition-colors ${
-                  isFocusMode
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <FocusIcon size={17} />
-              </button>
-            </>
-          )}
-
-          {/* Overflow Menu */}
-          <div ref={moreMenuRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setMoreMenuOpen((prev) => !prev)}
-              aria-haspopup="menu"
-              aria-expanded={moreMenuOpen}
-              aria-label="Opsi catatan lainnya"
-              className="w-9 h-9 inline-flex items-center justify-center rounded-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-            >
-              <MoreIcon size={18} />
-            </button>
-
-            {moreMenuOpen && (
-              <div
-                role="menu"
-                aria-label="Menu opsi catatan"
-                className="absolute right-0 mt-1.5 z-[60] w-56 rounded-[14px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-popover)] p-1.5 space-y-0.5"
-              >
-                {!note.isTrashed && (
-                  <>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        onToggleTableStyle();
-                      }}
-                      className="w-full min-h-[38px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                    >
-                      <TableIcon size={15} className="text-[var(--accent)]" />
-                      <span>
-                        Tabel default: {note.tableStyle === 'comic' ? 'Comic Sans' : 'Rapi'}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        onDuplicateNote();
-                      }}
-                      className="w-full min-h-[38px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                    >
-                      <CopyIcon size={15} className="text-[var(--text-secondary)]" />
-                      <span>Duplikat catatan</span>
-                    </button>
-
-                    {unified.strokes.length > 0 && (
+                    {flatFolderOptions.map(({ folder, depth }) => (
                       <button
+                        key={folder.id}
                         type="button"
                         role="menuitem"
+                        style={{ paddingLeft: `${10 + Math.min(depth, 4) * 14}px` }}
                         onClick={() => {
-                          setMoreMenuOpen(false);
-                          handleCommitStrokes([], true);
-                          onNotify('Semua coretan dibersihkan (bisa Undo)');
+                          setFolderMenuOpen(false);
+                          onMoveFolder(folder.id);
                         }}
-                        className="w-full min-h-[38px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--danger-soft)] text-[var(--danger)]"
+                        className={`w-full min-h-[38px] pr-2.5 rounded-[8px] text-left text-xs font-medium flex items-center gap-1.5 hover:bg-[var(--bg-hover)] ${
+                          note.folderId === folder.id
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                            : 'text-[var(--text-primary)]'
+                        }`}
                       >
-                        <EraserIcon size={15} />
-                        <span>Bersihkan semua coretan</span>
+                        {depth > 0 && (
+                          <span aria-hidden="true" className="text-[var(--text-secondary)]">
+                            └
+                          </span>
+                        )}
+                        <FolderIcon size={13} className="shrink-0" />
+                        <span className="truncate">{folder.name}</span>
                       </button>
+                    ))}
+                    {folders.length === 0 && (
+                      <p className="px-2.5 py-2 text-xs text-[var(--text-secondary)]">
+                        Buat folder dulu dari sidebar kiri.
+                      </p>
                     )}
-                  </>
+                  </div>
                 )}
+              </div>
+            )}
 
+            <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)] pl-0.5 min-w-0 truncate">
+              {saveStatus === 'saving' ? (
+                <span className="truncate text-[11px] @[520px]:text-xs">Simpan...</span>
+              ) : saveStatus === 'error' ? (
+                <span className="inline-flex items-center gap-1 text-[var(--danger)] font-medium shrink-0">
+                  <span>Gagal</span>
+                  <button
+                    type="button"
+                    onClick={onRetrySave}
+                    className="underline font-semibold"
+                  >
+                    Ulangi
+                  </button>
+                </span>
+              ) : isUploadingImage ? (
+                <span className="truncate text-[11px] @[520px]:text-xs">Unggah...</span>
+              ) : (
+                <span className="hidden @[740px]:inline shrink-0">Tersimpan</span>
+              )}
+
+              {/* Live Realtime Presence Indicator (compact dot on narrow screens, full badge on wide) */}
+              {realtimeStatus === 'live' && (
+                <>
+                  <span
+                    title={
+                      collaborators.length > 1
+                        ? `Live · ${collaborators.length} aktif: ${collaborators.map((c) => c.name).join(', ')}`
+                        : 'Sinkronisasi realtime aktif'
+                    }
+                    className="inline-flex @[820px]:hidden items-center justify-center w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+                  />
+                  <span
+                    title={
+                      collaborators.length > 1
+                        ? `Aktif sekarang: ${collaborators.map((c) => c.name).join(', ')}`
+                        : 'Sinkronisasi realtime aktif di semua browser'
+                    }
+                    className="hidden @[820px]:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold shrink-0"
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    <span>
+                      {collaborators.length > 1
+                        ? `Live · ${collaborators.length} aktif`
+                        : 'Live'}
+                    </span>
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {/* Compact Mobile-Friendly Zoom + 2D Hand Pan Control */}
+            <div
+              aria-label="Zoom dan geser kanvas"
+              className="inline-flex items-center rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] overflow-hidden"
+            >
+              <button
+                type="button"
+                aria-pressed={isPanMode}
+                aria-label="Mode geser kanvas 2 arah"
+                data-tip="Geser kanvas 2 arah (atau 2 jari di HP / tahan Space + seret)"
+                onClick={() => setIsPanMode((prev) => !prev)}
+                className={`inline-flex items-center justify-center w-9 h-9 @[600px]:w-8 @[600px]:h-8 transition-colors border-r border-[var(--border-subtle)] ${
+                  isPanMode || spaceHeld
+                    ? 'bg-[var(--accent)] text-[var(--text-on-accent)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <HandPanIcon size={14} />
+              </button>
+              <button
+                type="button"
+                aria-label="Perkecil kanvas"
+                data-tip="Perkecil kanvas"
+                onClick={() => applyZoomAtClientPoint(zoom - 0.15)}
+                className="hidden @[560px]:inline-flex items-center justify-center w-7 h-8 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                -
+              </button>
+              <button
+                type="button"
+                aria-label="Reset zoom ke 100%"
+                onClick={() => applyZoomAtClientPoint(1)}
+                data-tip="Cubit 2 jari untuk zoom & geser · Klik reset 100% (Ctrl+0)"
+                className="px-2 @[600px]:px-1.5 h-9 @[600px]:h-8 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] tabular-nums"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                aria-label="Perbesar kanvas"
+                data-tip="Perbesar kanvas"
+                onClick={() => applyZoomAtClientPoint(zoom + 0.15)}
+                className="hidden @[560px]:inline-flex items-center justify-center w-7 h-8 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                +
+              </button>
+            </div>
+
+            {/* Export PDF Button */}
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              aria-label="Ekspor catatan ke PDF"
+              data-tip="Simpan atau cetak catatan sebagai PDF vektor tajam"
+              className="hidden @[600px]:inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-[8px] text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+            >
+              <PdfIcon size={14} className="text-[var(--accent)]" />
+              <span>PDF</span>
+            </button>
+
+            {/* Share & Multiplayer Button */}
+            {!isSharedView && !note.isTrashed && onOpenShare && (
+              <button
+                type="button"
+                onClick={onOpenShare}
+                aria-label="Bagikan catatan atau aktifkan multiplayer"
+                data-tip="Bagikan tautan & kolaborasi realtime"
+                className={`hidden @[500px]:inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-[8px] text-xs font-semibold transition-colors ${
+                  note.sharePermission !== 'private'
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/40'
+                    : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--text-on-accent)]'
+                }`}
+              >
+                <ShareIcon size={13} />
+                <span>
+                  {note.sharePermission === 'edit'
+                    ? 'Multiplayer'
+                    : note.sharePermission === 'view'
+                      ? 'Dibagikan'
+                      : 'Bagikan'}
+                </span>
+              </button>
+            )}
+
+            {!isSharedView && !note.isTrashed && (
+              <>
                 <button
                   type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    onCopyPlainText();
-                  }}
-                  className="w-full min-h-[38px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                  onClick={onTogglePin}
+                  aria-pressed={note.isPinned}
+                  aria-label={note.isPinned ? 'Lepas sematan' : 'Sematkan catatan'}
+                  data-tip={note.isPinned ? 'Lepas sematan' : 'Sematkan catatan'}
+                  className={`hidden @[700px]:inline-flex w-9 h-9 items-center justify-center rounded-[9px] transition-colors ${
+                    note.isPinned
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  }`}
                 >
-                  <CopyIcon size={15} className="text-[var(--text-secondary)]" />
-                  <span>Salin teks biasa</span>
+                  <PinIcon size={17} filled={note.isPinned} />
                 </button>
 
                 <button
                   type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    onExportMarkdown();
-                  }}
-                  className="w-full min-h-[38px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                  onClick={onToggleFocusMode}
+                  aria-pressed={isFocusMode}
+                  aria-label={isFocusMode ? 'Keluar mode fokus' : 'Mode fokus'}
+                  data-tip={isFocusMode ? 'Keluar mode fokus' : 'Mode fokus'}
+                  className={`hidden @[760px]:inline-flex w-9 h-9 items-center justify-center rounded-[9px] transition-colors ${
+                    isFocusMode
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  }`}
                 >
-                  <DownloadIcon size={15} className="text-[var(--text-secondary)]" />
-                  <span>Unduh Markdown (.md)</span>
+                  <FocusIcon size={17} />
                 </button>
+              </>
+            )}
 
-                <div className="my-1 border-t border-[var(--border-subtle)]" />
+            {/* Overflow Menu (holds Paper Style visual preview picker + secondary controls) */}
+            <div ref={moreMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen((prev) => {
+                    if (prev) setPaperPickerOpen(false);
+                    return !prev;
+                  });
+                }}
+                aria-haspopup="menu"
+                aria-expanded={moreMenuOpen}
+                aria-label="Opsi catatan lainnya"
+                data-tip="Opsi catatan, gaya kertas & ekspor"
+                className="relative w-10 h-10 @[600px]:w-9 @[600px]:h-9 inline-flex items-center justify-center rounded-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+              >
+                <MoreIcon size={18} />
+                {!isSharedView && !note.isTrashed && note.sharePermission !== 'private' && (
+                  <span
+                    aria-hidden="true"
+                    className="@[500px]:hidden absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-[var(--accent)]"
+                  />
+                )}
+              </button>
 
-                {note.isTrashed ? (
-                  <>
+              {moreMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Menu opsi catatan"
+                  className="absolute right-0 mt-1.5 z-[60] w-60 max-w-[calc(100vw-20px)] max-h-[calc(100dvh-76px)] overflow-y-auto rounded-[14px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-popover)] p-1.5 space-y-0.5"
+                >
+                  {/* Compact Zoom Controls for narrow screens */}
+                  <div className="@[560px]:hidden flex items-center justify-between gap-1 px-2 py-1.5 mb-0.5 rounded-[9px] bg-[var(--bg-sidebar)] border border-[var(--border-subtle)]">
+                    <span className="text-xs font-medium text-[var(--text-secondary)]">Zoom</span>
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label="Perkecil kanvas"
+                        onClick={() => applyZoomAtClientPoint(zoom - 0.15)}
+                        className="w-8 h-8 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-sm font-semibold text-[var(--text-primary)]"
+                      >
+                        -
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyZoomAtClientPoint(1)}
+                        className="min-w-[48px] h-8 px-2 rounded-[7px] text-xs font-semibold tabular-nums text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        {Math.round(zoom * 100)}%
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Perbesar kanvas"
+                        onClick={() => applyZoomAtClientPoint(zoom + 0.15)}
+                        className="w-8 h-8 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-sm font-semibold text-[var(--text-primary)]"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Mobile / Narrow-Container Promoted Header Actions */}
+                  {!isSharedView && !note.isTrashed && onOpenShare && (
                     <button
                       type="button"
                       role="menuitem"
                       onClick={() => {
                         setMoreMenuOpen(false);
-                        onRestoreNote();
+                        onOpenShare();
                       }}
-                      className="w-full min-h-[38px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                      className={`@[500px]:hidden w-full min-h-[40px] px-3 rounded-[9px] text-left text-sm font-medium flex items-center gap-2.5 hover:bg-[var(--bg-hover)] ${
+                        note.sharePermission !== 'private'
+                          ? 'text-[var(--accent)] bg-[var(--accent-soft)]/60'
+                          : 'text-[var(--text-primary)]'
+                      }`}
                     >
-                      <RestoreIcon size={15} className="text-[var(--accent)]" />
-                      <span>Pulihkan catatan</span>
+                      <ShareIcon size={15} className="text-[var(--accent)] shrink-0" />
+                      <span>
+                        {note.sharePermission === 'edit'
+                          ? 'Multiplayer (Aktif)'
+                          : note.sharePermission === 'view'
+                            ? 'Tautan Dibagikan'
+                            : 'Bagikan & Multiplayer'}
+                      </span>
                     </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        onPermanentDeleteRequest();
-                      }}
-                      className="w-full min-h-[38px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--danger-soft)] text-[var(--danger)]"
-                    >
-                      <TrashIcon size={15} />
-                      <span>Hapus permanen</span>
-                    </button>
-                  </>
-                ) : (
+                  )}
+
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => {
                       setMoreMenuOpen(false);
-                      onTrashNote();
+                      handleExportPdf();
                     }}
-                    className="w-full min-h-[38px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--danger-soft)] text-[var(--danger)]"
+                    className="@[600px]:hidden w-full min-h-[40px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
                   >
-                    <TrashIcon size={15} />
-                    <span>Pindah ke Sampah</span>
+                    <PdfIcon size={15} className="text-[var(--accent)] shrink-0" />
+                    <span>Ekspor PDF</span>
                   </button>
-                )}
-              </div>
-            )}
+
+                  {!readOnly && (
+                    <div className="space-y-1">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        aria-expanded={paperPickerOpen}
+                        onClick={() => setPaperPickerOpen((prev) => !prev)}
+                        className="w-full min-h-[40px] px-3 rounded-[9px] text-left text-sm flex items-center justify-between gap-2 hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                      >
+                        <span className="font-medium">Paper style</span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="px-2 py-0.5 rounded-[6px] bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--accent)]">
+                            {paperLabel}
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            className={`text-[10px] text-[var(--text-secondary)] transition-transform ${
+                              paperPickerOpen ? 'rotate-180' : ''
+                            }`}
+                          >
+                            ▾
+                          </span>
+                        </span>
+                      </button>
+
+                      {paperPickerOpen && (
+                        <div
+                          role="group"
+                          aria-label="Pilih pratinjau gaya kertas"
+                          className="grid grid-cols-2 gap-1.5 p-1.5 rounded-[11px] bg-[var(--bg-sidebar)] border border-[var(--border-subtle)]"
+                        >
+                          {(
+                            [
+                              {
+                                id: 'blank',
+                                label: 'Polos',
+                                previewStyle: {},
+                              },
+                              {
+                                id: 'dots',
+                                label: 'Titik',
+                                previewStyle: {
+                                  backgroundImage:
+                                    'radial-gradient(circle, var(--border-control) 1px, transparent 1px)',
+                                  backgroundSize: '9px 9px',
+                                },
+                              },
+                              {
+                                id: 'lines',
+                                label: 'Garis',
+                                previewStyle: {
+                                  backgroundImage:
+                                    'repeating-linear-gradient(to bottom, transparent, transparent 8px, var(--border-subtle) 8px, var(--border-subtle) 9px)',
+                                },
+                              },
+                              {
+                                id: 'grid',
+                                label: 'Kotak',
+                                previewStyle: {
+                                  backgroundImage:
+                                    'linear-gradient(to right, var(--border-subtle) 1px, transparent 1px), linear-gradient(to bottom, var(--border-subtle) 1px, transparent 1px)',
+                                  backgroundSize: '10px 10px',
+                                },
+                              },
+                            ] as const
+                          ).map((opt) => {
+                            const active = unified.paper === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => selectPaperStyle(opt.id)}
+                                className={`group rounded-[9px] p-1.5 text-left transition-all border ${
+                                  active
+                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)]/70 ring-1 ring-[var(--accent)]/30'
+                                    : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-control)]'
+                                }`}
+                              >
+                                <div
+                                  style={opt.previewStyle}
+                                  className="w-full h-11 rounded-[6px] bg-[var(--bg-canvas)] border border-[var(--border-subtle)]/80 mb-1.5"
+                                />
+                                <span
+                                  className={`block text-[11px] font-semibold text-center ${
+                                    active
+                                      ? 'text-[var(--accent)]'
+                                      : 'text-[var(--text-primary)]'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {!isSharedView && !note.isTrashed && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          setPaperPickerOpen(false);
+                          onTogglePin();
+                        }}
+                        className="@[700px]:hidden w-full min-h-[40px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                      >
+                        <PinIcon
+                          size={15}
+                          filled={note.isPinned}
+                          className={note.isPinned ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}
+                        />
+                        <span>{note.isPinned ? 'Lepas sematan' : 'Sematkan catatan'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          setPaperPickerOpen(false);
+                          onToggleFocusMode();
+                        }}
+                        className="@[760px]:hidden w-full min-h-[40px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                      >
+                        <FocusIcon
+                          size={15}
+                          className={isFocusMode ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}
+                        />
+                        <span>{isFocusMode ? 'Keluar mode fokus' : 'Mode fokus'}</span>
+                      </button>
+                    </>
+                  )}
+
+                  <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+                  {!note.isTrashed && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          onToggleTableStyle();
+                        }}
+                        className="w-full min-h-[40px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                      >
+                        <TableIcon size={15} className="text-[var(--accent)]" />
+                        <span>
+                          Tabel default: {note.tableStyle === 'comic' ? 'Comic Sans' : 'Rapi'}
+                        </span>
+                      </button>
+
+                      {!isSharedView && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            onDuplicateNote();
+                          }}
+                          className="w-full min-h-[40px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                        >
+                          <CopyIcon size={15} className="text-[var(--text-secondary)]" />
+                          <span>Duplikat catatan</span>
+                        </button>
+                      )}
+
+                      {!readOnly && unified.strokes.length > 0 && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            handleCommitStrokes([], true);
+                            onNotify('Semua coretan dibersihkan (bisa Undo)');
+                          }}
+                          className="w-full min-h-[40px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--danger-soft)] text-[var(--danger)]"
+                        >
+                          <EraserIcon size={15} />
+                          <span>Bersihkan semua coretan</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onCopyPlainText();
+                    }}
+                    className="w-full min-h-[40px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                  >
+                    <CopyIcon size={15} className="text-[var(--text-secondary)]" />
+                    <span>Salin teks biasa</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onExportMarkdown();
+                    }}
+                    className="w-full min-h-[40px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                  >
+                    <DownloadIcon size={15} className="text-[var(--text-secondary)]" />
+                    <span>Unduh Markdown (.md)</span>
+                  </button>
+
+                  {!isSharedView && (
+                    <>
+                      <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+                      {note.isTrashed ? (
+                        <>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              onRestoreNote();
+                            }}
+                            className="w-full min-h-[40px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                          >
+                            <RestoreIcon size={15} className="text-[var(--accent)]" />
+                            <span>Pulihkan catatan</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              onPermanentDeleteRequest();
+                            }}
+                            className="w-full min-h-[40px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--danger-soft)] text-[var(--danger)]"
+                          >
+                            <TrashIcon size={15} />
+                            <span>Hapus permanen</span>
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            onTrashNote();
+                          }}
+                          className="w-full min-h-[40px] px-3 rounded-[9px] text-left text-sm flex items-center gap-2.5 hover:bg-[var(--danger-soft)] text-[var(--danger)]"
+                        >
+                          <TrashIcon size={15} />
+                          <span>Pindah ke Sampah</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      </header>
+        </header>
+      </div>
 
       {/* Trashed Banner */}
       {note.isTrashed && (
@@ -3034,11 +3401,12 @@ export function UnifiedNoteCanvas({
                         : 'pt-5 pb-28 pl-3 sm:pl-6 lg:pl-10 pr-16'
                       : 'px-3 sm:px-6 lg:px-10 pt-5 pb-40'
               }`}
-              style={
-                zoom > 1.02 || isPanMode || spaceHeld
+              style={{
+                ...(zoom > 1.02 || isPanMode || spaceHeld
                   ? { paddingLeft: '14vw', paddingRight: '14vw', paddingBottom: '34vh' }
-                  : undefined
-              }
+                  : {}),
+                ...(isPanMode ? { touchAction: 'none' } : {}),
+              }}
             >
               <div
                 data-print-expand="true"
@@ -3132,17 +3500,33 @@ export function UnifiedNoteCanvas({
               <EditorContent editor={editor} />
             </div>
 
-            {/* Floating Draggable / Resizable Images */}
+            {/* Floating Draggable & 8-Handle Resizable Images */}
             {unified.images.map((img) => (
               <FloatingImageItem
                 key={img.id}
                 item={img}
                 isInteractive={itemsInteractive}
+                zoom={zoom}
                 onChange={(next) =>
                   emitDoc((prev) => ({
                     ...prev,
                     images: prev.images.map((i) => (i.id === next.id ? next : i)),
                     minHeight: Math.max(prev.minHeight, next.y + next.height + 160),
+                  }))
+                }
+                onDuplicate={(srcImg) =>
+                  emitDoc((prev) => ({
+                    ...prev,
+                    images: [
+                      ...prev.images,
+                      {
+                        ...srcImg,
+                        id: crypto.randomUUID(),
+                        x: srcImg.x + 24,
+                        y: srcImg.y + 24,
+                      },
+                    ],
+                    minHeight: Math.max(prev.minHeight, srcImg.y + srcImg.height + 200),
                   }))
                 }
                 onDelete={(id) =>
@@ -3154,12 +3538,13 @@ export function UnifiedNoteCanvas({
               />
             ))}
 
-            {/* Floating Draggable Comic Sans Tables */}
+            {/* Floating Draggable Comic Sans Tables (Click-only controls!) */}
             {unified.tables.map((tbl) => (
               <FloatingTableItem
                 key={tbl.id}
                 item={tbl}
                 isInteractive={itemsInteractive}
+                zoom={zoom}
                 onChange={(next) =>
                   emitDoc((prev) => ({
                     ...prev,
@@ -3167,6 +3552,25 @@ export function UnifiedNoteCanvas({
                     minHeight: Math.max(
                       prev.minHeight,
                       next.y + next.rows.length * 44 + 160
+                    ),
+                  }))
+                }
+                onDuplicate={(srcTbl) =>
+                  emitDoc((prev) => ({
+                    ...prev,
+                    tables: [
+                      ...prev.tables,
+                      {
+                        ...srcTbl,
+                        id: crypto.randomUUID(),
+                        x: srcTbl.x + 24,
+                        y: srcTbl.y + 24,
+                        rows: srcTbl.rows.map((r) => [...r]),
+                      },
+                    ],
+                    minHeight: Math.max(
+                      prev.minHeight,
+                      srcTbl.y + srcTbl.rows.length * 44 + 200
                     ),
                   }))
                 }
@@ -3233,6 +3637,8 @@ export function UnifiedNoteCanvas({
               onDeleteSelection={handleDeleteSelection}
               onRecolorSelection={handleRecolorSelection}
               onLiveStroke={onLiveStroke}
+              isMultiTouchRef={multiTouchActiveRef}
+              registerCancelGesture={registerCancelInkGesture}
               onExpandHeight={(neededY) =>
                 emitDoc((prev) => ({
                   ...prev,

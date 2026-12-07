@@ -223,13 +223,16 @@ export function SharedNoteClient({
           </Link>
           <span aria-hidden="true" className="text-[var(--text-secondary)]">·</span>
           <span
-            className={`px-2 py-0.5 rounded-full font-semibold ${
+            className={`px-2 py-0.5 rounded-full font-semibold truncate ${
               canEdit
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                 : 'bg-[var(--bg-muted)] text-[var(--text-secondary)]'
             }`}
           >
-            {canEdit ? 'Mode Edit Bareng (Multiplayer)' : 'Mode Lihat Saja'}
+            <span className="sm:hidden">{canEdit ? 'Edit Bareng' : 'Lihat Saja'}</span>
+            <span className="hidden sm:inline">
+              {canEdit ? 'Mode Edit Bareng (Multiplayer)' : 'Mode Lihat Saja'}
+            </span>
           </span>
         </div>
 

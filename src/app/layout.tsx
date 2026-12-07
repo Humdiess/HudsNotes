@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import { cookies } from 'next/headers';
-import { Comic_Neue, Plus_Jakarta_Sans } from 'next/font/google';
+import { Cinzel, Comic_Neue, Cormorant_Garamond, Plus_Jakarta_Sans } from 'next/font/google';
 import { ThemeProvider, type ThemeMode } from '@/components/ThemeProvider';
 import './globals.css';
 
@@ -15,6 +15,21 @@ const comicNeue = Comic_Neue({
   subsets: ['latin'],
   weight: ['400', '700'],
   variable: '--font-comic-neue',
+  display: 'swap',
+});
+
+const cinzel = Cinzel({
+  subsets: ['latin'],
+  weight: ['500', '600', '700'],
+  variable: '--font-cinzel',
+  display: 'swap',
+});
+
+const cormorant = Cormorant_Garamond({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700'],
+  style: ['normal', 'italic'],
+  variable: '--font-cormorant',
   display: 'swap',
 });
 
@@ -52,7 +67,7 @@ export default async function RootLayout({
       lang="id"
       data-theme={initialTheme}
       suppressHydrationWarning
-      className={`${plusJakarta.variable} ${comicNeue.variable}`}
+      className={`${plusJakarta.variable} ${comicNeue.variable} ${cinzel.variable} ${cormorant.variable}`}
     >
       <body className="antialiased" suppressHydrationWarning>
         <a href="#main-content" className="skip-link">
