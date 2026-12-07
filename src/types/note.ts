@@ -122,8 +122,33 @@ export interface UnifiedNoteDoc {
 
 export type NoteContentDoc = UnifiedNoteDoc | ProseMirrorNode;
 
+export type SharePermission = 'private' | 'view' | 'edit';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  displayName: string;
+}
+
+export interface CollaboratorPresence {
+  clientId: string;
+  name: string;
+  color: string;
+  isGuest: boolean;
+}
+
+export interface LiveCursorState {
+  clientId: string;
+  name: string;
+  color: string;
+  x: number;
+  y: number;
+  updatedAt: number;
+}
+
 export interface FolderRecord {
   id: string;
+  userId?: string | null;
   parentId: string | null;
   name: string;
   createdAt: string;
@@ -133,6 +158,7 @@ export interface FolderRecord {
 
 export interface NoteRecord {
   id: string;
+  userId?: string | null;
   folderId: string | null;
   title: string;
   content: NoteContentDoc;
@@ -143,6 +169,8 @@ export interface NoteRecord {
   hasSketch: boolean;
   hasImage: boolean;
   tableStyle: TableStyle;
+  shareToken: string | null;
+  sharePermission: SharePermission;
   createdAt: string;
   updatedAt: string;
 }
@@ -158,6 +186,8 @@ export interface NoteListItem {
   hasSketch: boolean;
   hasImage: boolean;
   tableStyle: TableStyle;
+  shareToken?: string | null;
+  sharePermission?: SharePermission;
   createdAt: string;
   updatedAt: string;
 }

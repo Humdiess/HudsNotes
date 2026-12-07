@@ -1,14 +1,25 @@
 import { NextResponse } from 'next/server';
-import { apiError, requireAuth } from '@/lib/api-helpers';
-import { saveImageAsset } from '@/lib/storage';
+import { apiError } from '@/lib/api-helpers';
+import { getCurrentUser } from '@/lib/auth';
+import { getNoteByShareToken, saveImageAsset } from '@/lib/storage';
 import {
   detectImageFormatByMagicBytes,
   MAX_UPLOAD_BYTES,
+  ShareTokenSchema,
 } from '@/lib/validation';
 
 export async function POST(request: Request) {
-  const unauth = await requireAuth();
-  if (unauth) return unauth;
+  const user = await getCurrentUser();
+  if (!user) {
+    const shareToken = request.headers.get('x-share-token')?.trim() || '';
+    if (!ShareTokenSchema.safeParse(shareToken).success) {
+      return apiError(401, 'UNAUTHORIZED', 'Sesi belum aktif. Silakan masuk terlebih dahulu.');
+    }
+    const shared = await getNoteByShareToken(shareToken);
+    if (!shared || shared.sharePermission !== 'edit') {
+      return apiError(403, 'FORBIDDEN', 'Tidak memiliki izin unggah gambar ke catatan ini.');
+    }
+  }
 
   let formData: FormData;
   try {
@@ -27,11 +38,7 @@ export async function POST(request: Request) {
   }
 
   if (file.size > MAX_UPLOAD_BYTES) {
-    return apiError(
-      422,
-      'FILE_TOO_LARGE',
-      'Ukuran gambar maksimal 5 MB.'
-    );
+    return apiError(422, 'FILE_TOO_LARGE', 'Ukuran gambar maksimal 5 MB.');
   }
 
   const arrayBuffer = await file.arrayBuffer();

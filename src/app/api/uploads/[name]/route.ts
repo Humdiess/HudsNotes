@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, requireAuth } from '@/lib/api-helpers';
+import { apiError } from '@/lib/api-helpers';
 import { readLocalUpload } from '@/lib/storage';
 
 interface RouteContext {
@@ -7,9 +7,6 @@ interface RouteContext {
 }
 
 export async function GET(_request: Request, context: RouteContext) {
-  const unauth = await requireAuth();
-  if (unauth) return unauth;
-
   const { name } = await context.params;
   const asset = await readLocalUpload(name);
   if (!asset) {

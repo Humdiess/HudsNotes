@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { FolderRecord, NoteListItem } from '@/types/note';
+import type { AuthUser, FolderRecord, NoteListItem } from '@/types/note';
 import {
   CloseIcon,
   CommandIcon,
@@ -9,11 +9,12 @@ import {
   FolderIcon,
   FolderPlusIcon,
   ImageIcon,
-  LockIcon,
+  LogOutIcon,
   MoonIcon,
   PinIcon,
   PlusIcon,
   SearchIcon,
+  ShieldLockIcon,
   SketchIcon,
   SunIcon,
   TrashIcon,
@@ -90,6 +91,9 @@ function isDescendant(
 }
 
 interface SidebarProps {
+  user: AuthUser;
+  legacyCount: { notes: number; folders: number };
+  onOpenClaimLegacy: () => void;
   notes: NoteListItem[];
   folders: FolderRecord[];
   activeNoteId: string | null;
@@ -145,6 +149,9 @@ function formatRelativeTime(iso: string): string {
 }
 
 export function Sidebar({
+  user,
+  legacyCount,
+  onOpenClaimLegacy,
   notes,
   folders,
   activeNoteId,
@@ -958,32 +965,57 @@ export function Sidebar({
         )}
       </div>
 
-      {/* Footer Controls */}
-      <footer className="px-3 py-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-1 shrink-0">
-        <span
-          title={
-            storageMode === 'supabase'
-              ? 'Tersinkron ke database Supabase'
-              : 'Mode dev lokal: isi NEXT_PUBLIC_SUPABASE_URL & NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY di .env.local'
-          }
-          className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] px-1.5"
-        >
-          <span
-            aria-hidden="true"
-            className="w-2 h-2 rounded-full bg-[var(--accent)]"
-          />
-          <span>{storageMode === 'supabase' ? 'Supabase' : 'Dev Lokal'}</span>
-        </span>
+      {/* Legacy Notes Claim Banner (only if unclaimed legacy notes exist) */}
+      {legacyCount.notes + legacyCount.folders > 0 && (
+        <div className="px-3 pb-2 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenClaimLegacy}
+            className="w-full px-3 py-2 rounded-[10px] bg-[var(--accent-soft)] border border-[var(--accent)]/35 text-left hover:bg-[var(--accent)]/15 transition-colors"
+          >
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)]">
+              <ShieldLockIcon size={13} />
+              <span>Klaim catatan lama ({legacyCount.notes})</span>
+            </span>
+            <span className="block text-[11px] text-[var(--text-secondary)] mt-0.5">
+              Pindahkan & enkripsi catatan lama ke akunmu
+            </span>
+          </button>
+        </div>
+      )}
 
-        <div className="flex items-center gap-0.5">
+      {/* Footer Controls (Account + Encryption Status + Actions) */}
+      <footer className="px-3 py-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-1 shrink-0">
+        <div
+          title={`Masuk sebagai ${user.email} (${
+            storageMode === 'supabase'
+              ? 'Supabase terenkripsi AES-256-GCM'
+              : 'Mode dev lokal'
+          })`}
+          className="flex items-center gap-2 min-w-0 px-1"
+        >
+          <span className="w-7 h-7 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-xs font-bold inline-flex items-center justify-center shrink-0">
+            {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
+          </span>
+          <div className="min-w-0">
+            <span className="block text-xs font-semibold text-[var(--text-primary)] truncate leading-tight">
+              {user.displayName}
+            </span>
+            <span className="block text-[10px] text-[var(--text-secondary)] truncate leading-tight">
+              {storageMode === 'supabase' ? 'Terenkripsi' : 'Dev Lokal'}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
             onClick={onOpenCommandPalette}
             aria-label="Buka perintah cepat (Ctrl+K)"
             title="Perintah cepat (Ctrl+K)"
-            className="w-9 h-9 inline-flex items-center justify-center rounded-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+            className="w-8 h-8 inline-flex items-center justify-center rounded-[8px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
           >
-            <CommandIcon size={16} />
+            <CommandIcon size={15} />
           </button>
 
           <button
@@ -991,19 +1023,19 @@ export function Sidebar({
             onClick={toggleTheme}
             aria-label={theme === 'light' ? 'Aktifkan mode malam' : 'Aktifkan mode kertas'}
             title={theme === 'light' ? 'Mode malam' : 'Mode kertas'}
-            className="w-9 h-9 inline-flex items-center justify-center rounded-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+            className="w-8 h-8 inline-flex items-center justify-center rounded-[8px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
           >
-            {theme === 'light' ? <MoonIcon size={16} /> : <SunIcon size={16} />}
+            {theme === 'light' ? <MoonIcon size={15} /> : <SunIcon size={15} />}
           </button>
 
           <button
             type="button"
             onClick={onLockVault}
-            aria-label="Kunci catatan"
-            title="Kunci catatan"
-            className="w-9 h-9 inline-flex items-center justify-center rounded-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--danger)] transition-colors"
+            aria-label="Keluar akun"
+            title="Keluar akun"
+            className="w-8 h-8 inline-flex items-center justify-center rounded-[8px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--danger)] transition-colors"
           >
-            <LockIcon size={16} />
+            <LogOutIcon size={15} />
           </button>
         </div>
       </footer>

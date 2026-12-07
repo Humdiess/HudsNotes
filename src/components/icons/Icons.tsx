@@ -448,3 +448,65 @@ export function DockLayoutIcon(props: IconProps) {
   );
 }
 
+export function ShareIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <circle cx="18" cy="5.5" r="2.5" />
+      <circle cx="6" cy="12" r="2.5" />
+      <circle cx="18" cy="18.5" r="2.5" />
+      <path d="M8.3 10.8l7.4-4.1M8.3 13.2l7.4 4.1" />
+    </IconBase>
+  );
+}
+
+export function UsersIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <circle cx="9" cy="8.5" r="3" />
+      <path d="M3.5 18.5c0-2.8 2.4-4.5 5.5-4.5s5.5 1.7 5.5 4.5" />
+      <circle cx="16.5" cy="9.5" r="2.2" />
+      <path d="M16.5 14.2c2.1.2 4 1.5 4 4.3" />
+    </IconBase>
+  );
+}
+
+export function ShieldLockIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M12 3.5l7 3v5.5c0 4.2-2.9 7.6-7 8.8-4.1-1.2-7-4.6-7-8.8V6.5l7-3Z" />
+      <path d="M9.5 12l1.8 1.8L15 10" />
+    </IconBase>
+  );
+}
+
+export function PdfIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M6 3.5h8l4 4v13H6v-17Z" />
+      <path d="M14 3.5v4h4" />
+      <path d="M9 14h6M9 17h4" />
+    </IconBase>
+  );
+}
+
+export function HandPanIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M18 11V6a1.5 1.5 0 0 0-3 0v4" />
+      <path d="M15 9V4.5a1.5 1.5 0 0 0-3 0V10" />
+      <path d="M12 9.5V5.5a1.5 1.5 0 0 0-3 0V12" />
+      <path d="M9 12V9a1.5 1.5 0 0 0-3 0v5.5a6 6 0 0 0 12 0V11a1.5 1.5 0 0 0-3 0" />
+    </IconBase>
+  );
+}
+
+export function LogOutIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M15 4.5h3.5a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H15" />
+      <path d="M10 16.5L14.5 12 10 7.5" />
+      <path d="M14.5 12H4" />
+    </IconBase>
+  );
+}
+

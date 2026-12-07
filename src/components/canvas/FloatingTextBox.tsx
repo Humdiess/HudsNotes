@@ -121,14 +121,11 @@ export function FloatingTextBox({
         onClick={(e) => e.stopPropagation()}
         onDoubleClick={(e) => e.stopPropagation()}
       >
-        {/* Subtle hover/focus controls bar */}
-        {isInteractive && (
+        {/* Focus-only controls bar so hovering nearby labels (e.g. J / k) never covers text above */}
+        {isInteractive && (isFocused || isDragging) && (
           <div
-            className={`absolute -top-8 left-0 flex items-center gap-1 px-1.5 py-0.5 rounded-[8px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-sm transition-opacity whitespace-nowrap ${
-              isFocused || isDragging
-                ? 'opacity-100 pointer-events-auto'
-                : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto'
-            }`}
+            data-print-hide="true"
+            className="absolute -top-8 left-0 flex items-center gap-1 px-1.5 py-0.5 rounded-[8px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-sm whitespace-nowrap pointer-events-auto"
           >
             <button
               type="button"

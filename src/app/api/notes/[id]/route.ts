@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, requireAuth } from '@/lib/api-helpers';
+import { apiError, requireAuthUser } from '@/lib/api-helpers';
 import {
   deleteNotePermanently,
   getNoteById,
@@ -12,8 +12,8 @@ interface RouteContext {
 }
 
 export async function GET(_request: Request, context: RouteContext) {
-  const unauth = await requireAuth();
-  if (unauth) return unauth;
+  const { user, error: authErr } = await requireAuthUser();
+  if (authErr) return authErr;
 
   const { id } = await context.params;
   if (!NoteIdSchema.safeParse(id).success) {
@@ -21,7 +21,7 @@ export async function GET(_request: Request, context: RouteContext) {
   }
 
   try {
-    const note = await getNoteById(id);
+    const note = await getNoteById(user.id, id);
     if (!note) {
       return apiError(404, 'NOT_FOUND', 'Catatan tidak ditemukan.');
     }
@@ -33,8 +33,8 @@ export async function GET(_request: Request, context: RouteContext) {
 }
 
 export async function PATCH(request: Request, context: RouteContext) {
-  const unauth = await requireAuth();
-  if (unauth) return unauth;
+  const { user, error: authErr } = await requireAuthUser();
+  if (authErr) return authErr;
 
   const { id } = await context.params;
   if (!NoteIdSchema.safeParse(id).success) {
@@ -59,7 +59,7 @@ export async function PATCH(request: Request, context: RouteContext) {
   }
 
   try {
-    const updated = await updateNote(id, parsed.data);
+    const updated = await updateNote(user.id, id, parsed.data);
     if (!updated) {
       return apiError(404, 'NOT_FOUND', 'Catatan tidak ditemukan.');
     }
@@ -71,8 +71,8 @@ export async function PATCH(request: Request, context: RouteContext) {
 }
 
 export async function DELETE(request: Request, context: RouteContext) {
-  const unauth = await requireAuth();
-  if (unauth) return unauth;
+  const { user, error: authErr } = await requireAuthUser();
+  if (authErr) return authErr;
 
   const { id } = await context.params;
   if (!NoteIdSchema.safeParse(id).success) {
@@ -84,11 +84,11 @@ export async function DELETE(request: Request, context: RouteContext) {
 
   try {
     if (permanent) {
-      await deleteNotePermanently(id);
+      await deleteNotePermanently(user.id, id);
       return NextResponse.json({ deleted: true, permanent: true });
     }
 
-    const trashed = await updateNote(id, { isTrashed: true, isPinned: false });
+    const trashed = await updateNote(user.id, id, { isTrashed: true, isPinned: false });
     if (!trashed) {
       return apiError(404, 'NOT_FOUND', 'Catatan tidak ditemukan.');
     }

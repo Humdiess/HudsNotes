@@ -5,17 +5,14 @@ import {
   createClient as createSupabaseServerClient,
   isSupabaseConfigured,
 } from '@/utils/supabase/server';
+import { verifyPasswordScrypt } from '@/lib/crypto';
+import type { AuthUser } from '@/types/note';
 
 export const SESSION_COOKIE_NAME = 'hudsnotes_session';
-// 365-day persistent session so the user only unlocks once per device
 export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 365;
 const ROLLING_REFRESH_THRESHOLD_MS = 1000 * 60 * 60 * 24 * 7;
 
-// Salted scrypt hash only (never plaintext). Override via HUDSNOTES_PASSWORD_HASH env var.
-const FALLBACK_PASSWORD_HASH =
-  'scrypt:10d515c2f083cc1b6b6c6c0c7bdc24ea:9d4ee5902c53cf1279e8ceffd79e48a88f5e409abc55eed8a3fb7c897363e1c44a683a64e324f1db94715e233d730c0b2158eca87d1c5c085f9e86b16df79292';
-
-const RATE_LIMIT_MAX_ATTEMPTS = 10;
+const RATE_LIMIT_MAX_ATTEMPTS = 12;
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 
 interface RateLimitEntry {
@@ -25,9 +22,13 @@ interface RateLimitEntry {
 
 const localRateLimitMap = new Map<string, RateLimitEntry>();
 
+export function isSupabaseAuthEnabled(): boolean {
+  if (process.env.HUDSNOTES_FORCE_LOCAL === '1') return false;
+  return isSupabaseConfigured();
+}
+
 async function getSupabaseServer() {
-  if (process.env.HUDSNOTES_FORCE_LOCAL === '1') return null;
-  if (!isSupabaseConfigured()) return null;
+  if (!isSupabaseAuthEnabled()) return null;
   const cookieStore = await cookies();
   return createSupabaseServerClient(cookieStore);
 }
@@ -55,32 +56,13 @@ function getSessionSecret(): Buffer {
       .digest();
   }
 
-  throw new Error(
-    'HUDSNOTES_SESSION_SECRET must be configured in production.'
-  );
+  throw new Error('HUDSNOTES_SESSION_SECRET must be configured in production.');
 }
 
-export function verifyPassword(candidate: string): boolean {
-  const configured =
-    process.env.HUDSNOTES_PASSWORD_HASH?.trim() || FALLBACK_PASSWORD_HASH;
-  const sep = configured.includes(':') ? ':' : '$';
-  const parts = configured.split(sep);
-  if (parts.length !== 3 || parts[0] !== 'scrypt') {
-    return false;
-  }
-
-  const [, saltHex, storedHex] = parts;
-  if (!saltHex || !storedHex) return false;
-
-  const expectedBuf = Buffer.from(storedHex, 'hex');
-  const derivedBuf = crypto.scryptSync(candidate, saltHex, expectedBuf.length, {
-    N: 16384,
-    r: 8,
-    p: 1,
-  });
-
-  if (derivedBuf.length !== expectedBuf.length) return false;
-  return crypto.timingSafeEqual(derivedBuf, expectedBuf);
+export function verifyLegacyVaultPassword(candidate: string): boolean {
+  const configured = process.env.HUDSNOTES_PASSWORD_HASH?.trim();
+  if (!configured) return false;
+  return verifyPasswordScrypt(candidate, configured);
 }
 
 function signPayload(payload: string): string {
@@ -90,59 +72,77 @@ function signPayload(payload: string): string {
     .digest('base64url');
 }
 
-export function createSessionToken(): string {
+interface LocalSessionPayload {
+  uid: string;
+  email: string;
+  name: string;
+  iat: number;
+  exp: number;
+}
+
+export function createLocalSessionToken(user: AuthUser): string {
   const nowSec = Math.floor(Date.now() / 1000);
   const expSec = nowSec + SESSION_MAX_AGE_SECONDS;
-  const nonce = crypto.randomBytes(12).toString('base64url');
-  const payload = `v1.${nowSec}.${expSec}.${nonce}`;
+  const bodyObj: LocalSessionPayload = {
+    uid: user.id,
+    email: user.email,
+    name: user.displayName,
+    iat: nowSec,
+    exp: expSec,
+  };
+  const encoded = Buffer.from(JSON.stringify(bodyObj), 'utf8').toString('base64url');
+  const payload = `v2.${encoded}`;
   const sig = signPayload(payload);
   return `${payload}.${sig}`;
 }
 
-export function verifySessionToken(
+export function verifyLocalSessionToken(
   token: string | undefined
-): { valid: boolean; shouldRefresh: boolean } {
-  if (!token) return { valid: false, shouldRefresh: false };
+): { valid: boolean; user: AuthUser | null; shouldRefresh: boolean } {
+  if (!token) return { valid: false, user: null, shouldRefresh: false };
   const parts = token.split('.');
-  if (parts.length !== 5 || parts[0] !== 'v1') {
-    return { valid: false, shouldRefresh: false };
+  if (parts.length !== 3 || parts[0] !== 'v2') {
+    return { valid: false, user: null, shouldRefresh: false };
   }
 
-  const [version, iatStr, expStr, nonce, sig] = parts;
-  const payload = `${version}.${iatStr}.${expStr}.${nonce}`;
+  const [version, encoded, sig] = parts;
+  const payload = `${version}.${encoded}`;
   const expectedSig = signPayload(payload);
-
   const sigBuf = Buffer.from(sig);
   const expectedBuf = Buffer.from(expectedSig);
   if (
     sigBuf.length !== expectedBuf.length ||
     !crypto.timingSafeEqual(sigBuf, expectedBuf)
   ) {
-    return { valid: false, shouldRefresh: false };
+    return { valid: false, user: null, shouldRefresh: false };
   }
 
-  const iat = Number(iatStr);
-  const exp = Number(expStr);
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (!Number.isFinite(iat) || !Number.isFinite(exp) || exp <= nowSec) {
-    return { valid: false, shouldRefresh: false };
-  }
-
-  const ageMs = (nowSec - iat) * 1000;
-  return {
-    valid: true,
-    shouldRefresh: ageMs > ROLLING_REFRESH_THRESHOLD_MS,
-  };
-}
-
-export async function isAuthenticated(): Promise<boolean> {
   try {
-    const cookieStore = await cookies();
-    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-    const { valid } = verifySessionToken(token);
-    return valid;
+    const parsed = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as Partial<LocalSessionPayload>;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      !parsed.uid ||
+      !parsed.email ||
+      !parsed.exp ||
+      !parsed.iat ||
+      parsed.exp <= nowSec
+    ) {
+      return { valid: false, user: null, shouldRefresh: false };
+    }
+    const ageMs = (nowSec - parsed.iat) * 1000;
+    return {
+      valid: true,
+      user: {
+        id: parsed.uid,
+        email: parsed.email,
+        displayName: parsed.name || parsed.email.split('@')[0] || 'Pengguna',
+      },
+      shouldRefresh: ageMs > ROLLING_REFRESH_THRESHOLD_MS,
+    };
   } catch {
-    return false;
+    return { valid: false, user: null, shouldRefresh: false };
   }
 }
 
@@ -162,9 +162,9 @@ async function shouldUseSecureCookie(): Promise<boolean> {
   return false;
 }
 
-export async function setSessionCookie(): Promise<void> {
+export async function setLocalSessionCookie(user: AuthUser): Promise<void> {
   const cookieStore = await cookies();
-  const token = createSessionToken();
+  const token = createLocalSessionToken(user);
   const secure = await shouldUseSecureCookie();
   cookieStore.set(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
@@ -175,7 +175,7 @@ export async function setSessionCookie(): Promise<void> {
   });
 }
 
-export async function clearSessionCookie(): Promise<void> {
+export async function clearLocalSessionCookie(): Promise<void> {
   const cookieStore = await cookies();
   const secure = await shouldUseSecureCookie();
   cookieStore.set(SESSION_COOKIE_NAME, '', {
@@ -185,6 +185,48 @@ export async function clearSessionCookie(): Promise<void> {
     path: '/',
     maxAge: 0,
   });
+}
+
+/**
+ * Returns the server-verified authenticated user (Supabase Auth getUser() in SaaS mode,
+ * signed HttpOnly session cookie in local mode). Never trusts unverified session payloads.
+ */
+export async function getCurrentUser(): Promise<AuthUser | null> {
+  try {
+    if (isSupabaseAuthEnabled()) {
+      const supabase = await getSupabaseServer();
+      if (!supabase) return null;
+      const { data, error } = await supabase.auth.getUser();
+      if (error || !data.user) return null;
+      const email = data.user.email ?? '';
+      const meta = data.user.user_metadata ?? {};
+      const metaName =
+        (typeof meta.display_name === 'string' && meta.display_name.trim()) ||
+        (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
+        (typeof meta.name === 'string' && meta.name.trim()) ||
+        '';
+      return {
+        id: data.user.id,
+        email,
+        displayName: metaName || email.split('@')[0] || 'Pengguna',
+      };
+    }
+
+    const cookieStore = await cookies();
+    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    const { valid, user, shouldRefresh } = verifyLocalSessionToken(token);
+    if (!valid || !user) return null;
+    if (shouldRefresh) {
+      await setLocalSessionCookie(user).catch(() => {});
+    }
+    return user;
+  } catch {
+    return null;
+  }
+}
+
+export async function isAuthenticated(): Promise<boolean> {
+  return Boolean(await getCurrentUser());
 }
 
 export async function checkLoginRateLimit(
@@ -213,7 +255,7 @@ export async function checkLoginRateLimit(
       }
       return { allowed: true, retryAfterSeconds: 0 };
     } catch {
-      // Fallback to local map if optional table wasn't created yet
+      // Fallback to local map
     }
   }
 
@@ -259,29 +301,26 @@ export async function recordFailedLogin(clientKey: string): Promise<void> {
       }
       return;
     } catch {
-      // Fallback to local memory
+      // Fallback to local map
     }
   }
 
-  const existing = localRateLimitMap.get(clientKey);
-  if (!existing || now - existing.windowStart >= RATE_LIMIT_WINDOW_MS) {
+  const entry = localRateLimitMap.get(clientKey);
+  if (!entry || now - entry.windowStart >= RATE_LIMIT_WINDOW_MS) {
     localRateLimitMap.set(clientKey, { attempts: 1, windowStart: now });
   } else {
-    localRateLimitMap.set(clientKey, {
-      attempts: existing.attempts + 1,
-      windowStart: existing.windowStart,
-    });
+    entry.attempts += 1;
   }
 }
 
-export async function clearFailedLogins(clientKey: string): Promise<void> {
-  localRateLimitMap.delete(clientKey);
+export async function clearFailedLogin(clientKey: string): Promise<void> {
   const supabase = await getSupabaseServer();
   if (supabase) {
     try {
       await supabase.from('auth_rate_limits').delete().eq('client_key', clientKey);
     } catch {
-      // ignore if table absent
+      // Ignore
     }
   }
+  localRateLimitMap.delete(clientKey);
 }

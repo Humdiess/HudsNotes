@@ -19,8 +19,10 @@ import type {
   CanvasImageItem,
   CanvasTableItem,
   CanvasTextBox,
+  CollaboratorPresence,
   EraserMode,
   FolderRecord,
+  LiveCursorState,
   NoteRecord,
   PenPreset,
   ProseMirrorNode,
@@ -33,8 +35,14 @@ import type {
 } from '@/types/note';
 import { normalizeToUnifiedDoc } from '@/lib/validation';
 import { getTodayIndonesianDate } from '@/lib/templates';
+import type { RealtimeStatus } from '@/lib/useRealtimeCollab';
 import { SlashMenu } from '@/components/editor/SlashMenu';
 import { SmartCodeBlockExtension } from '@/components/editor/SmartCodeBlockExtension';
+import {
+  FontFamilyExtension,
+  NOTE_FONT_OPTIONS,
+  TEXT_HIGHLIGHT_SWATCHES,
+} from '@/components/editor/FontFamilyExtension';
 import { buildFlatFolderTree } from '@/components/Sidebar';
 import { FloatingTextBox } from '@/components/canvas/FloatingTextBox';
 import { FloatingImageItem } from '@/components/canvas/FloatingImageItem';
@@ -76,15 +84,18 @@ import {
   EraserIcon,
   FocusIcon,
   FolderIcon,
+  HandPanIcon,
   HighlighterIcon,
   ImageIcon,
   MoreIcon,
+  PdfIcon,
   PenIcon,
   PinIcon,
   PlusIcon,
   RedoIcon,
   RestoreIcon,
   ShapesIcon,
+  ShareIcon,
   SidebarIcon,
   TableIcon,
   TextToolIcon,
@@ -101,6 +112,14 @@ interface UnifiedNoteCanvasProps {
   note: NoteRecord;
   folders: FolderRecord[];
   saveStatus: SaveStatus;
+  isReadOnly?: boolean;
+  isSharedView?: boolean;
+  shareTokenForUpload?: string;
+  remoteSyncVersion?: number;
+  realtimeStatus?: RealtimeStatus;
+  collaborators?: CollaboratorPresence[];
+  remoteCursors?: LiveCursorState[];
+  remoteLiveStrokes?: SketchElement[];
   isSidebarOpen: boolean;
   isFocusMode: boolean;
   mobileMenuTriggerRef: React.RefObject<HTMLButtonElement | null>;
@@ -109,6 +128,9 @@ interface UnifiedNoteCanvasProps {
   onToggleFocusMode: () => void;
   onTitleChange: (title: string) => void;
   onDocChange: (nextDoc: UnifiedNoteDoc) => void;
+  onCursorMove?: (x: number, y: number) => void;
+  onLiveStroke?: (stroke: SketchElement | null) => void;
+  onOpenShare?: () => void;
   onMoveFolder: (folderId: string | null) => void;
   onTogglePin: () => void;
   onToggleTableStyle: () => void;
@@ -195,6 +217,14 @@ export function UnifiedNoteCanvas({
   note,
   folders,
   saveStatus,
+  isReadOnly = false,
+  isSharedView = false,
+  shareTokenForUpload,
+  remoteSyncVersion = 0,
+  realtimeStatus = 'local',
+  collaborators = [],
+  remoteCursors = [],
+  remoteLiveStrokes = [],
   isSidebarOpen,
   isFocusMode,
   mobileMenuTriggerRef,
@@ -203,6 +233,9 @@ export function UnifiedNoteCanvas({
   onToggleFocusMode,
   onTitleChange,
   onDocChange,
+  onCursorMove,
+  onLiveStroke,
+  onOpenShare,
   onMoveFolder,
   onTogglePin,
   onToggleTableStyle,
@@ -257,6 +290,10 @@ export function UnifiedNoteCanvas({
   const [strokeWidth, setStrokeWidth] = useState<number>(3.5);
   const [selection, setSelection] = useState<MultiSelection>(EMPTY_SELECTION);
   const [zoom, setZoom] = useState<number>(1);
+  const [isPanMode, setIsPanMode] = useState<boolean>(false);
+  const [spaceHeld, setSpaceHeld] = useState<boolean>(false);
+  const [isPanningDrag, setIsPanningDrag] = useState<boolean>(false);
+  const readOnly = Boolean(isReadOnly || note.isTrashed);
 
   const [undoStack, setUndoStack] = useState<SketchElement[][]>([]);
   const [redoStack, setRedoStack] = useState<SketchElement[][]>([]);
@@ -325,7 +362,7 @@ export function UnifiedNoteCanvas({
 
   const placeFloatingImage = useCallback(
     async (file: File, dropCoords?: { x: number; y: number }) => {
-      if (note.isTrashed) return;
+      if (readOnly) return;
       if (!file.type.startsWith('image/')) {
         onNotify('Hanya file gambar (PNG, JPG, WEBP, GIF) yang didukung.', 'error');
         return;
@@ -335,7 +372,15 @@ export function UnifiedNoteCanvas({
       try {
         const formData = new FormData();
         formData.append('file', file);
-        const res = await fetch('/api/upload', { method: 'POST', body: formData });
+        const uploadHeaders: Record<string, string> = {};
+        if (shareTokenForUpload) {
+          uploadHeaders['x-share-token'] = shareTokenForUpload;
+        }
+        const res = await fetch('/api/upload', {
+          method: 'POST',
+          headers: uploadHeaders,
+          body: formData,
+        });
         const payload = (await res.json()) as {
           data?: { url?: string };
           error?: { message?: string };
@@ -396,11 +441,11 @@ export function UnifiedNoteCanvas({
         setIsUploadingImage(false);
       }
     },
-    [emitDoc, note.isTrashed, onNotify, sheetMetrics.width, zoom]
+    [emitDoc, onNotify, readOnly, shareTokenForUpload, sheetMetrics.width, zoom]
   );
 
   const insertFloatingTable = useCallback(() => {
-    if (note.isTrashed) return;
+    if (readOnly) return;
     const scrollTop = (scrollRef.current?.scrollTop ?? 0) / zoom;
     const y = Math.max(
       150,
@@ -427,11 +472,11 @@ export function UnifiedNoteCanvas({
       minHeight: Math.max(prev.minHeight, y + 260),
     }));
     setMode('type');
-  }, [emitDoc, note.isTrashed, note.tableStyle, sheetMetrics.width, zoom]);
+  }, [emitDoc, note.tableStyle, readOnly, sheetMetrics.width, zoom]);
 
   const dropTextBoxAt = useCallback(
     (x: number, y: number) => {
-      if (note.isTrashed) return;
+      if (readOnly) return;
       const boxW = Math.min(260, Math.max(150, sheetMetrics.width - x - 16));
       const clampedX = Math.max(
         12,
@@ -459,20 +504,21 @@ export function UnifiedNoteCanvas({
       setFreshTextBoxId(id);
       setMode('type');
     },
-    [emitDoc, note.isTrashed, sheetMetrics.width]
+    [emitDoc, readOnly, sheetMetrics.width]
   );
 
   const editor = useEditor({
     immediatelyRender: false,
-    editable: !note.isTrashed,
+    editable: !readOnly,
     extensions: [
       StarterKit.configure({
         heading: { levels: [1, 2, 3] },
         codeBlock: false,
       }),
       SmartCodeBlockExtension,
+      FontFamilyExtension,
       Underline,
-      Highlight.configure({ multicolor: false }),
+      Highlight.configure({ multicolor: true }),
       Link.configure({
         openOnClick: true,
         autolink: true,
@@ -543,8 +589,25 @@ export function UnifiedNoteCanvas({
 
   useEffect(() => {
     if (!editor) return;
-    editor.setEditable(!note.isTrashed);
-  }, [editor, note.isTrashed]);
+    editor.setEditable(!readOnly);
+  }, [editor, readOnly]);
+
+  // Apply remote realtime Tiptap text edits from other browsers/collaborators without re-emitting
+  useEffect(() => {
+    if (!editor || remoteSyncVersion === 0) return;
+    const incoming = unifiedRef.current.baseDoc;
+    try {
+      const currentJson = JSON.stringify(editor.getJSON());
+      const incomingJson = JSON.stringify(incoming);
+      if (currentJson !== incomingJson) {
+        editor.commands.setContent(incoming, false);
+        const nextCount = countWords(editor.getText());
+        requestAnimationFrame(() => setWordCount(nextCount));
+      }
+    } catch {
+      // Ignore transient editor state mismatch
+    }
+  }, [editor, remoteSyncVersion]);
 
   useEffect(() => {
     if (!editor || note.isTrashed) return;
@@ -754,7 +817,25 @@ export function UnifiedNoteCanvas({
     clientY: number;
     nextZoom: number;
   } | null>(null);
-  const pinchRef = useRef<{ dist: number; startZoom: number } | null>(null);
+  const zoomRafRef = useRef<number | null>(null);
+  const pendingZoomTargetRef = useRef<{
+    zoom: number;
+    clientX?: number;
+    clientY?: number;
+  } | null>(null);
+  const pinchRef = useRef<{
+    dist: number;
+    startZoom: number;
+    lastMidX: number;
+    lastMidY: number;
+  } | null>(null);
+  const panDragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    origLeft: number;
+    origTop: number;
+  } | null>(null);
 
   useLayoutEffect(() => {
     const anchor = pendingZoomAnchorRef.current;
@@ -777,8 +858,9 @@ export function UnifiedNoteCanvas({
       const el = scrollRef.current;
       const sheet = sheetRef.current;
       const oldZoom = zoomRef.current;
-      const nextZoom = Math.min(2.5, Math.max(0.5, Math.round(nextZoomRaw * 100) / 100));
-      if (nextZoom === oldZoom) return;
+      // Continuous un-rounded float for 60-120fps silky smooth trackpad & pinch zoom!
+      const nextZoom = Math.min(2.5, Math.max(0.5, nextZoomRaw));
+      if (Math.abs(nextZoom - oldZoom) < 0.001) return;
 
       if (el && sheet) {
         const elRect = el.getBoundingClientRect();
@@ -799,7 +881,23 @@ export function UnifiedNoteCanvas({
     []
   );
 
-  // Cursor-centered Trackpad/Mouse zoom (Ctrl+Scroll / pinch) AND 2-finger mobile pinch-to-zoom!
+  const scheduleSmoothZoom = useCallback(
+    (nextZoomRaw: number, clientX?: number, clientY?: number) => {
+      pendingZoomTargetRef.current = { zoom: nextZoomRaw, clientX, clientY };
+      if (zoomRafRef.current !== null) return;
+      zoomRafRef.current = requestAnimationFrame(() => {
+        zoomRafRef.current = null;
+        const t = pendingZoomTargetRef.current;
+        pendingZoomTargetRef.current = null;
+        if (t) {
+          applyZoomAtClientPoint(t.zoom, t.clientX, t.clientY);
+        }
+      });
+    },
+    [applyZoomAtClientPoint]
+  );
+
+  // Smooth RAF Cursor-centered Zoom + Simultaneous 2D Touch Pinch & Pan
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -807,10 +905,10 @@ export function UnifiedNoteCanvas({
     function onWheel(e: WheelEvent) {
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
-      // Smooth proportional zoom factor (works nicely for both trackpad pinch & mouse wheel)
-      const delta = Math.max(-80, Math.min(80, e.deltaY));
-      const factor = Math.exp(-delta * 0.006);
-      applyZoomAtClientPoint(zoomRef.current * factor, e.clientX, e.clientY);
+      const baseZoom = pendingZoomTargetRef.current?.zoom ?? zoomRef.current;
+      const delta = Math.max(-70, Math.min(70, e.deltaY));
+      const factor = Math.exp(-delta * 0.0055);
+      scheduleSmoothZoom(baseZoom * factor, e.clientX, e.clientY);
     }
 
     function getTouchDist(touches: TouchList): number {
@@ -821,20 +919,32 @@ export function UnifiedNoteCanvas({
 
     function onTouchStart(e: TouchEvent) {
       if (e.touches.length === 2) {
+        const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
         pinchRef.current = {
           dist: getTouchDist(e.touches),
           startZoom: zoomRef.current,
+          lastMidX: midX,
+          lastMidY: midY,
         };
       }
     }
 
     function onTouchMove(e: TouchEvent) {
-      if (e.touches.length === 2 && pinchRef.current && pinchRef.current.dist > 10) {
+      if (e.touches.length === 2 && pinchRef.current && pinchRef.current.dist > 10 && el) {
         e.preventDefault();
-        const ratio = getTouchDist(e.touches) / pinchRef.current.dist;
         const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
         const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-        applyZoomAtClientPoint(pinchRef.current.startZoom * ratio, midX, midY);
+        // Simultaneous 2D pan while pinching!
+        const panDx = pinchRef.current.lastMidX - midX;
+        const panDy = pinchRef.current.lastMidY - midY;
+        el.scrollLeft = Math.max(0, el.scrollLeft + panDx);
+        el.scrollTop = Math.max(0, el.scrollTop + panDy);
+        pinchRef.current.lastMidX = midX;
+        pinchRef.current.lastMidY = midY;
+
+        const ratio = getTouchDist(e.touches) / pinchRef.current.dist;
+        scheduleSmoothZoom(pinchRef.current.startZoom * ratio, midX, midY);
       }
     }
 
@@ -849,12 +959,91 @@ export function UnifiedNoteCanvas({
     el.addEventListener('touchmove', onTouchMove, { passive: false });
     el.addEventListener('touchend', onTouchEnd);
     return () => {
+      if (zoomRafRef.current !== null) cancelAnimationFrame(zoomRafRef.current);
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
     };
-  }, [applyZoomAtClientPoint]);
+  }, [scheduleSmoothZoom]);
+
+  // Hold Space for temporary Hand Pan (simultaneous X+Y drag panning!)
+  useEffect(() => {
+    function onSpaceDown(e: KeyboardEvent) {
+      if (e.code !== 'Space' || e.repeat) return;
+      const target = document.activeElement as HTMLElement | null;
+      const inEditable =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        Boolean(target?.isContentEditable);
+      if (inEditable) return;
+      e.preventDefault();
+      setSpaceHeld(true);
+    }
+    function onSpaceUp(e: KeyboardEvent) {
+      if (e.code === 'Space') setSpaceHeld(false);
+    }
+    function onWindowBlur() {
+      setSpaceHeld(false);
+    }
+    window.addEventListener('keydown', onSpaceDown);
+    window.addEventListener('keyup', onSpaceUp);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('keydown', onSpaceDown);
+      window.removeEventListener('keyup', onSpaceUp);
+      window.removeEventListener('blur', onWindowBlur);
+    };
+  }, []);
+
+  // Simultaneous 2D Drag Panning via Hand mode, Space+Drag, or Middle Mouse button
+  function handleMainPointerDownCapture(e: React.PointerEvent<HTMLElement>) {
+    const el = scrollRef.current;
+    if (!el) return;
+    const wantsPan =
+      e.button === 1 || (e.button === 0 && (isPanMode || spaceHeld));
+    if (!wantsPan) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    panDragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      origLeft: el.scrollLeft,
+      origTop: el.scrollTop,
+    };
+    setIsPanningDrag(true);
+
+    function onMove(ev: PointerEvent) {
+      const p = panDragRef.current;
+      const sc = scrollRef.current;
+      if (!p || !sc) return;
+      sc.scrollLeft = Math.max(0, p.origLeft - (ev.clientX - p.startX));
+      sc.scrollTop = Math.max(0, p.origTop - (ev.clientY - p.startY));
+    }
+    function onUp() {
+      panDragRef.current = null;
+      setIsPanningDrag(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    }
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  const handleExportPdf = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const prevTitle = document.title;
+    const cleanTitle = (note.title.trim() || 'HudsNotes').replace(/[\\/:*?"<>|]/g, '');
+    document.title = `${cleanTitle} - HudsNotes`;
+    window.print();
+    setTimeout(() => {
+      document.title = prevTitle;
+    }, 300);
+  }, [note.title]);
 
   const handleResizeSelectedGroup = useCallback(
     (
@@ -1362,7 +1551,7 @@ export function UnifiedNoteCanvas({
           : {};
 
   const activeInkTool = isInkTool(mode) ? mode : null;
-  const itemsInteractive = mode === 'type' && !note.isTrashed;
+  const itemsInteractive = mode === 'type' && !readOnly && !isPanMode && !spaceHeld;
   const resolvedCurrentColor = resolveInkColor(strokeColor, theme);
 
   const isToolbarPinned =
@@ -1733,14 +1922,100 @@ export function UnifiedNoteCanvas({
         <div
           role="toolbar"
           aria-label="Format teks"
-          className="pointer-events-auto max-w-full overflow-x-auto rounded-[13px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-float)] px-2 py-1 flex items-center gap-0.5"
+          className={`pointer-events-auto max-w-full overflow-x-auto bg-[var(--bg-elevated)] px-2.5 py-1.5 flex items-center gap-1 ${
+            isToolbarPinned
+              ? 'w-full justify-start sm:justify-center'
+              : 'rounded-[13px] border border-[var(--border-subtle)] shadow-[var(--shadow-float)]'
+          }`}
         >
+          {/* Font Selector for Normal Typing Mode */}
+          <div className="flex items-center gap-0.5 shrink-0" role="group" aria-label="Pilih jenis font">
+            {NOTE_FONT_OPTIONS.map((font) => {
+              const currentAttr = editor.getAttributes('fontFamilyMark')?.fontFamily as
+                | string
+                | undefined;
+              const isSelected =
+                font.id === 'sans'
+                  ? !currentAttr || currentAttr === font.cssValue
+                  : currentAttr === font.cssValue;
+              return (
+                <button
+                  key={font.id}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => {
+                    if (font.id === 'sans') {
+                      editor.chain().focus().unsetFontFamily().run();
+                    } else {
+                      editor.chain().focus().setFontFamily(font.cssValue).run();
+                    }
+                  }}
+                  style={{ fontFamily: font.cssValue }}
+                  title={`Font ${font.label}`}
+                  className={`h-7 px-2 rounded-[7px] text-xs font-medium transition-colors ${
+                    isSelected
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {font.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <span aria-hidden="true" className="h-4 w-px bg-[var(--border-subtle)] shrink-0 mx-0.5" />
+
+          {/* Multi-Color Text Stabilo (Highlighter) for Normal Typing Mode */}
+          <div className="flex items-center gap-1 shrink-0" role="group" aria-label="Stabilo warna teks">
+            {TEXT_HIGHLIGHT_SWATCHES.map((swatch) => {
+              const isActive = editor.isActive('highlight', { color: swatch.color });
+              return (
+                <button
+                  key={swatch.color}
+                  type="button"
+                  aria-label={swatch.label}
+                  aria-pressed={isActive}
+                  title={swatch.label}
+                  onClick={() =>
+                    editor
+                      .chain()
+                      .focus()
+                      .toggleHighlight({ color: swatch.color })
+                      .run()
+                  }
+                  className={`w-6 h-6 rounded-full inline-flex items-center justify-center transition-transform ${
+                    isActive
+                      ? 'ring-2 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--bg-elevated)] scale-110'
+                      : 'hover:scale-105'
+                  }`}
+                >
+                  <span
+                    className="w-4 h-4 rounded-full border border-black/15"
+                    style={{ backgroundColor: swatch.color }}
+                  />
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().unsetHighlight().run()}
+              aria-label="Hapus stabilo teks"
+              title="Hapus stabilo pada teks terpilih"
+              className="h-6 px-1.5 rounded-[6px] text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              Polos
+            </button>
+          </div>
+
+          <span aria-hidden="true" className="h-4 w-px bg-[var(--border-subtle)] shrink-0 mx-0.5" />
+
           <button
             type="button"
             onClick={() => editor.chain().focus().toggleBold().run()}
             aria-label="Tebal"
             aria-pressed={editor.isActive('bold')}
-            className={`min-w-[34px] h-8 px-2 rounded-[8px] text-sm font-bold ${
+            className={`min-w-[30px] h-7 px-2 rounded-[7px] text-xs font-bold shrink-0 ${
               editor.isActive('bold')
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                 : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -1753,7 +2028,7 @@ export function UnifiedNoteCanvas({
             onClick={() => editor.chain().focus().toggleItalic().run()}
             aria-label="Miring"
             aria-pressed={editor.isActive('italic')}
-            className={`min-w-[34px] h-8 px-2 rounded-[8px] text-sm italic font-serif ${
+            className={`min-w-[30px] h-7 px-2 rounded-[7px] text-xs italic font-serif shrink-0 ${
               editor.isActive('italic')
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                 : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -1766,7 +2041,7 @@ export function UnifiedNoteCanvas({
             onClick={() => editor.chain().focus().toggleUnderline().run()}
             aria-label="Garis bawah"
             aria-pressed={editor.isActive('underline')}
-            className={`min-w-[34px] h-8 px-2 rounded-[8px] text-sm underline ${
+            className={`min-w-[30px] h-7 px-2 rounded-[7px] text-xs underline shrink-0 ${
               editor.isActive('underline')
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                 : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -1776,23 +2051,10 @@ export function UnifiedNoteCanvas({
           </button>
           <button
             type="button"
-            onClick={() => editor.chain().focus().toggleHighlight().run()}
-            aria-label="Sorot teks"
-            aria-pressed={editor.isActive('highlight')}
-            className={`min-w-[34px] h-8 px-2 rounded-[8px] text-xs font-semibold ${
-              editor.isActive('highlight')
-                ? 'bg-[var(--bg-highlight)] text-[var(--text-primary)]'
-                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-            }`}
-          >
-            Sorot
-          </button>
-          <button
-            type="button"
             onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
             aria-label="Judul bagian"
             aria-pressed={editor.isActive('heading', { level: 2 })}
-            className={`min-w-[34px] h-8 px-2 rounded-[8px] text-xs font-bold ${
+            className={`min-w-[30px] h-7 px-2 rounded-[7px] text-xs font-bold shrink-0 ${
               editor.isActive('heading', { level: 2 })
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                 : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
@@ -1805,39 +2067,39 @@ export function UnifiedNoteCanvas({
             onClick={() => editor.chain().focus().toggleBulletList().run()}
             aria-label="Daftar poin"
             aria-pressed={editor.isActive('bulletList')}
-            className={`w-8 h-8 inline-flex items-center justify-center rounded-[8px] ${
+            className={`w-7 h-7 inline-flex items-center justify-center rounded-[7px] shrink-0 ${
               editor.isActive('bulletList')
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                 : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
             }`}
           >
-            <BulletListIcon size={16} />
+            <BulletListIcon size={15} />
           </button>
           <button
             type="button"
             onClick={() => editor.chain().focus().toggleTaskList().run()}
             aria-label="Checklist tugas"
             aria-pressed={editor.isActive('taskList')}
-            className={`w-8 h-8 inline-flex items-center justify-center rounded-[8px] ${
+            className={`w-7 h-7 inline-flex items-center justify-center rounded-[7px] shrink-0 ${
               editor.isActive('taskList')
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                 : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
             }`}
           >
-            <ChecklistIcon size={16} />
+            <ChecklistIcon size={15} />
           </button>
           <button
             type="button"
             onClick={() => editor.chain().focus().toggleCodeBlock().run()}
             aria-label="Blok kode"
             aria-pressed={editor.isActive('codeBlock')}
-            className={`w-8 h-8 inline-flex items-center justify-center rounded-[8px] ${
+            className={`w-7 h-7 inline-flex items-center justify-center rounded-[7px] shrink-0 ${
               editor.isActive('codeBlock')
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                 : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
             }`}
           >
-            <CodeIcon size={16} />
+            <CodeIcon size={15} />
           </button>
         </div>
       )}
@@ -2140,31 +2402,38 @@ export function UnifiedNoteCanvas({
       />
 
       {/* Quiet Top Bar */}
-      <header className="relative z-[60] flex items-center justify-between gap-2 px-3 sm:px-5 h-13 border-b border-[var(--border-subtle)]/70 shrink-0">
+      <header
+        data-print-hide="true"
+        className="relative z-[60] flex items-center justify-between gap-2 px-3 sm:px-5 h-13 border-b border-[var(--border-subtle)]/70 shrink-0"
+      >
         <div className="flex items-center gap-1.5 min-w-0">
-          <button
-            ref={mobileMenuTriggerRef}
-            type="button"
-            onClick={onOpenMobileSidebar}
-            aria-label="Buka daftar catatan"
-            className="md:hidden inline-flex items-center gap-1.5 min-h-[40px] px-2.5 rounded-[10px] text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-          >
-            <SidebarIcon size={17} />
-            <span>Catatan</span>
-          </button>
+          {!isSharedView && (
+            <>
+              <button
+                ref={mobileMenuTriggerRef}
+                type="button"
+                onClick={onOpenMobileSidebar}
+                aria-label="Buka daftar catatan"
+                className="md:hidden inline-flex items-center gap-1.5 min-h-[40px] px-2.5 rounded-[10px] text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <SidebarIcon size={17} />
+                <span>Catatan</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={onToggleDesktopSidebar}
-            aria-expanded={isSidebarOpen}
-            aria-label={isSidebarOpen ? 'Sembunyikan sidebar' : 'Tampilkan sidebar'}
-            title="Sembunyikan / tampilkan sidebar (Ctrl+\)"
-            className="hidden md:inline-flex items-center justify-center w-9 h-9 rounded-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-          >
-            <SidebarIcon size={17} />
-          </button>
+              <button
+                type="button"
+                onClick={onToggleDesktopSidebar}
+                aria-expanded={isSidebarOpen}
+                aria-label={isSidebarOpen ? 'Sembunyikan sidebar' : 'Tampilkan sidebar'}
+                title="Sembunyikan / tampilkan sidebar (Ctrl+\)"
+                className="hidden md:inline-flex items-center justify-center w-9 h-9 rounded-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+              >
+                <SidebarIcon size={17} />
+              </button>
+            </>
+          )}
 
-          {!note.isTrashed && (
+          {!isSharedView && !note.isTrashed && (
             <div ref={folderMenuRef} className="relative">
               <button
                 type="button"
@@ -2235,7 +2504,7 @@ export function UnifiedNoteCanvas({
             </div>
           )}
 
-          <div className="text-xs text-[var(--text-secondary)] pl-0.5 sm:pl-1 truncate">
+          <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)] pl-0.5 sm:pl-1 truncate">
             {saveStatus === 'saving' ? (
               <span>Menyimpan...</span>
             ) : saveStatus === 'error' ? (
@@ -2254,53 +2523,125 @@ export function UnifiedNoteCanvas({
             ) : (
               <span className="hidden sm:inline">Tersimpan</span>
             )}
+
+            {/* Live Realtime Presence Badge */}
+            {realtimeStatus === 'live' && (
+              <span
+                title={
+                  collaborators.length > 1
+                    ? `Aktif sekarang: ${collaborators.map((c) => c.name).join(', ')}`
+                    : 'Sinkronisasi realtime aktif di semua browser'
+                }
+                className="hidden md:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold shrink-0"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                <span>
+                  {collaborators.length > 1
+                    ? `Live · ${collaborators.length} aktif`
+                    : 'Live'}
+                </span>
+              </span>
+            )}
           </div>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {!note.isTrashed && (
+          {/* Compact Mobile-Friendly Zoom + 2D Hand Pan Control */}
+          <div
+            aria-label="Zoom dan geser kanvas"
+            className="inline-flex items-center rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] overflow-hidden"
+          >
+            <button
+              type="button"
+              aria-pressed={isPanMode}
+              aria-label="Mode geser kanvas 2 arah"
+              title="Geser kanvas bebas kanan-kiri atas-bawah (atau tahan Space + seret / klik tengah mouse)"
+              onClick={() => setIsPanMode((prev) => !prev)}
+              className={`inline-flex items-center justify-center w-8 h-8 transition-colors border-r border-[var(--border-subtle)] ${
+                isPanMode || spaceHeld
+                  ? 'bg-[var(--accent)] text-[var(--text-on-accent)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <HandPanIcon size={14} />
+            </button>
+            <button
+              type="button"
+              aria-label="Perkecil kanvas"
+              onClick={() => applyZoomAtClientPoint(zoom - 0.15)}
+              className="hidden sm:inline-flex items-center justify-center w-7 h-8 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              -
+            </button>
+            <button
+              type="button"
+              aria-label="Reset zoom ke 100%"
+              onClick={() => applyZoomAtClientPoint(1)}
+              title="Cubit layar/trackpad untuk zoom ke kursor, klik untuk reset 100% (Ctrl+0)"
+              className="px-2 sm:px-1.5 h-8 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] tabular-nums"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              aria-label="Perbesar kanvas"
+              onClick={() => applyZoomAtClientPoint(zoom + 0.15)}
+              className="hidden sm:inline-flex items-center justify-center w-7 h-8 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              +
+            </button>
+          </div>
+
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={cyclePaper}
+              title="Ubah pola kertas halaman (Polos, Titik, Garis, Kotak)"
+              className="min-h-[34px] px-2 sm:px-2.5 rounded-[8px] text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <span className="hidden lg:inline">Kertas: </span>
+              {paperLabel}
+            </button>
+          )}
+
+          {/* Export PDF Button */}
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            aria-label="Ekspor catatan ke PDF"
+            title="Simpan / cetak catatan sebagai PDF tajam"
+            className="inline-flex items-center gap-1 min-h-[34px] px-2 sm:px-2.5 rounded-[8px] text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+          >
+            <PdfIcon size={14} className="text-[var(--accent)]" />
+            <span className="hidden sm:inline">PDF</span>
+          </button>
+
+          {/* Share & Multiplayer Button */}
+          {!isSharedView && !note.isTrashed && onOpenShare && (
+            <button
+              type="button"
+              onClick={onOpenShare}
+              aria-label="Bagikan catatan atau aktifkan multiplayer"
+              title="Bagikan catatan & kolaborasi realtime"
+              className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-[8px] text-xs font-semibold transition-colors ${
+                note.sharePermission !== 'private'
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/40'
+                  : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--text-on-accent)]'
+              }`}
+            >
+              <ShareIcon size={13} />
+              <span className="hidden sm:inline">
+                {note.sharePermission === 'edit'
+                  ? 'Multiplayer'
+                  : note.sharePermission === 'view'
+                    ? 'Dibagikan'
+                    : 'Bagikan'}
+              </span>
+            </button>
+          )}
+
+          {!isSharedView && !note.isTrashed && (
             <>
-              {/* Compact Mobile-Friendly Zoom Control (also supports trackpad & 2-finger pinch!) */}
-              <div
-                aria-label="Zoom kanvas"
-                className="inline-flex items-center rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] overflow-hidden"
-              >
-                <button
-                  type="button"
-                  aria-label="Perkecil kanvas"
-                  onClick={() => applyZoomAtClientPoint(zoom - 0.15)}
-                  className="hidden sm:inline-flex items-center justify-center w-7 h-8 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                >
-                  -
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyZoomAtClientPoint(1)}
-                  title="Cubit layar/trackpad untuk zoom ke kursor, klik untuk reset 100% (Ctrl+0)"
-                  className="px-2 sm:px-1.5 h-8 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] tabular-nums"
-                >
-                  {Math.round(zoom * 100)}%
-                </button>
-                <button
-                  type="button"
-                  aria-label="Perbesar kanvas"
-                  onClick={() => applyZoomAtClientPoint(zoom + 0.15)}
-                  className="hidden sm:inline-flex items-center justify-center w-7 h-8 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                >
-                  +
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={cyclePaper}
-                title="Ubah pola kertas halaman (Polos, Titik, Garis, Kotak)"
-                className="min-h-[34px] px-2 sm:px-2.5 rounded-[8px] text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              >
-                <span className="hidden sm:inline">Kertas: </span>
-                {paperLabel}
-              </button>
-
               <button
                 type="button"
                 onClick={onTogglePin}
@@ -2322,7 +2663,7 @@ export function UnifiedNoteCanvas({
                 aria-pressed={isFocusMode}
                 aria-label={isFocusMode ? 'Keluar mode fokus' : 'Mode fokus'}
                 title={isFocusMode ? 'Keluar mode fokus' : 'Mode fokus'}
-                className={`hidden sm:inline-flex w-9 h-9 items-center justify-center rounded-[9px] transition-colors ${
+                className={`hidden lg:inline-flex w-9 h-9 items-center justify-center rounded-[9px] transition-colors ${
                   isFocusMode
                     ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -2511,28 +2852,84 @@ export function UnifiedNoteCanvas({
         </div>
       )}
 
-      {/* WORKSPACE AREA (Supports Fixed & Floating Top/Bottom/Left/Right/Free Toolbar) */}
+      {/* WORKSPACE AREA (Non-Overlapping Fixed Bars + Breathing-Room Floating Bars + Smooth 2D Pan/Zoom) */}
       <div
         ref={workspaceAreaRef}
+        data-print-expand="true"
         className="flex-1 min-h-0 relative flex flex-col overflow-hidden"
       >
-        {/* Fixed TOP Toolbar */}
-        {!note.isTrashed && isToolbarPinned && toolbarLayout.dock === 'top' && mainToolbarNode}
+        {/* Fixed TOP Toolbar + IN-FLOW Secondary Strip (never covers content!) */}
+        {!readOnly && isToolbarPinned && toolbarLayout.dock === 'top' && (
+          <div data-print-hide="true" className="shrink-0 flex flex-col">
+            {mainToolbarNode}
+            {hasSecondaryStrip && (
+              <div className="w-full border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex justify-center">
+                {secondaryStripNode}
+              </div>
+            )}
+          </div>
+        )}
 
-        <div className="flex-1 min-h-0 relative flex flex-row overflow-hidden">
+        <div
+          data-print-expand="true"
+          className="flex-1 min-h-0 relative flex flex-row overflow-hidden"
+        >
           {/* Fixed LEFT Toolbar */}
-          {!note.isTrashed && isToolbarPinned && toolbarLayout.dock === 'left' && mainToolbarNode}
+          {!readOnly && isToolbarPinned && toolbarLayout.dock === 'left' && (
+            <div data-print-hide="true" className="shrink-0 h-full">
+              {mainToolbarNode}
+            </div>
+          )}
 
           {/* Canvas Scroll Wrapper */}
-          <div className="flex-1 min-w-0 min-h-0 relative flex flex-col overflow-hidden">
+          <div
+            data-print-expand="true"
+            className="flex-1 min-w-0 min-h-0 relative flex flex-col overflow-hidden"
+          >
+            {/* IN-FLOW Secondary Strip when Fixed LEFT or RIGHT so it never covers sheet content */}
+            {!readOnly &&
+              isToolbarPinned &&
+              (toolbarLayout.dock === 'left' || toolbarLayout.dock === 'right') &&
+              hasSecondaryStrip && (
+                <div
+                  data-print-hide="true"
+                  className="shrink-0 w-full border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex justify-center"
+                >
+                  {secondaryStripNode}
+                </div>
+              )}
+
             {/* ONE UNIFIED SCROLLABLE SAMSUNG-NOTES SHEET */}
             <main
               ref={scrollRef}
               id="main-content"
               tabIndex={-1}
-              className="flex-1 min-h-0 overflow-auto px-3 sm:px-6 lg:px-10 pt-5 pb-40"
+              onPointerDownCapture={handleMainPointerDownCapture}
+              className={`flex-1 min-h-0 overflow-auto ${
+                isPanningDrag
+                  ? 'cursor-grabbing select-none'
+                  : isPanMode || spaceHeld
+                    ? 'cursor-grab select-none'
+                    : ''
+              } ${
+                !isToolbarPinned && toolbarLayout.dock === 'top'
+                  ? hasSecondaryStrip
+                    ? 'pt-28 pb-20 px-3 sm:px-6 lg:px-10'
+                    : 'pt-20 pb-20 px-3 sm:px-6 lg:px-10'
+                  : !isToolbarPinned && toolbarLayout.dock === 'left'
+                    ? 'pt-5 pb-28 pl-16 pr-3 sm:pr-6 lg:pr-10'
+                    : !isToolbarPinned && toolbarLayout.dock === 'right'
+                      ? 'pt-5 pb-28 pl-3 sm:pl-6 lg:pl-10 pr-16'
+                      : 'px-3 sm:px-6 lg:px-10 pt-5 pb-40'
+              }`}
+              style={
+                zoom > 1.02 || isPanMode || spaceHeld
+                  ? { paddingLeft: '14vw', paddingRight: '14vw', paddingBottom: '34vh' }
+                  : undefined
+              }
             >
               <div
+                data-print-expand="true"
                 style={{
                   width: zoom !== 1 ? `${Math.round(sheetMetrics.width * zoom)}px` : undefined,
                   maxWidth: zoom > 1 ? 'none' : undefined,
@@ -2542,17 +2939,29 @@ export function UnifiedNoteCanvas({
               >
                 <div
                   ref={sheetRef}
+                  data-print-sheet="true"
                   style={{
                     minHeight: `${unified.minHeight}px`,
                     width: zoom !== 1 ? `${sheetMetrics.width}px` : undefined,
                     transform: zoom !== 1 ? `scale(${zoom})` : undefined,
                     transformOrigin: '0 0',
+                    willChange: zoom !== 1 ? 'transform' : undefined,
                     ...paperStyle,
                   }}
                   onClick={handleSheetClick}
                   onDoubleClick={handleSheetDoubleClick}
+                  onPointerMove={(e) => {
+                    if (!onCursorMove || !sheetRef.current) return;
+                    const rect = sheetRef.current.getBoundingClientRect();
+                    const scale = zoom > 0 ? zoom : 1;
+                    onCursorMove((e.clientX - rect.left) / scale, (e.clientY - rect.top) / scale);
+                  }}
                   className={`relative w-full rounded-[18px] px-4 sm:px-8 lg:px-10 pt-6 pb-28 ${
-                    mode === 'textbox' ? 'cursor-crosshair' : 'cursor-text'
+                    isPanMode || spaceHeld
+                      ? 'cursor-grab'
+                      : mode === 'textbox'
+                        ? 'cursor-crosshair'
+                        : 'cursor-text'
                   }`}
                 >
             <h1 className="sr-only">{note.title.trim() || 'Catatan baru'}</h1>
@@ -2689,11 +3098,12 @@ export function UnifiedNoteCanvas({
               height={sheetMetrics.height}
               zoom={zoom}
               strokes={unified.strokes}
+              remoteLiveStrokes={remoteLiveStrokes}
               textBoxes={unified.textBoxes}
               images={unified.images}
               tables={unified.tables}
               renderStyle={unified.renderStyle}
-              activeTool={note.isTrashed ? null : activeInkTool}
+              activeTool={readOnly || isPanMode || spaceHeld ? null : activeInkTool}
               penPreset={penPreset}
               stabilizer={stabilizer}
               eraserMode={eraserMode}
@@ -2710,6 +3120,7 @@ export function UnifiedNoteCanvas({
               onDuplicateSelection={handleDuplicateSelection}
               onDeleteSelection={handleDeleteSelection}
               onRecolorSelection={handleRecolorSelection}
+              onLiveStroke={onLiveStroke}
               onExpandHeight={(neededY) =>
                 emitDoc((prev) => ({
                   ...prev,
@@ -2717,13 +3128,37 @@ export function UnifiedNoteCanvas({
                 }))
               }
             />
+
+            {/* Live Multiplayer Collaborator Cursors */}
+            {remoteCursors.map((cur) => (
+              <div
+                key={cur.clientId}
+                data-print-hide="true"
+                aria-hidden="true"
+                style={{
+                  transform: `translate3d(${cur.x}px, ${cur.y}px, 0)`,
+                }}
+                className="pointer-events-none absolute left-0 top-0 z-[45] flex items-start gap-0.5 transition-transform duration-75 ease-linear"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill={cur.color}>
+                  <path d="M5 3l14 8-6.5 1.8L10 19 5 3Z" />
+                </svg>
+                <span
+                  style={{ backgroundColor: cur.color }}
+                  className="px-1.5 py-0.5 rounded-full text-white text-[10px] font-semibold shadow-xs whitespace-nowrap"
+                >
+                  {cur.name}
+                </span>
+              </div>
+            ))}
                 </div>
               </div>
             </main>
 
-            {/* Contextual Popovers & Secondary Strip when Toolbar is FIXED (Pinned to an edge) */}
-            {!note.isTrashed && isToolbarPinned && (hasPopoverOpen || hasSecondaryStrip) && (
+            {/* Popover-only overlay when Toolbar is FIXED (secondary strip is already IN-FLOW!) */}
+            {!readOnly && isToolbarPinned && hasPopoverOpen && (
               <div
+                data-print-hide="true"
                 className={`pointer-events-none absolute z-[50] flex flex-col gap-2 px-3 ${
                   toolbarLayout.dock === 'top'
                     ? 'top-3 inset-x-0 items-center'
@@ -2734,34 +3169,38 @@ export function UnifiedNoteCanvas({
                         : 'top-3 right-0 max-w-full items-end'
                 }`}
               >
-                {toolbarLayout.dock === 'bottom' ? (
-                  <>
-                    {popoverNodes}
-                    {secondaryStripNode}
-                  </>
-                ) : (
-                  <>
-                    {secondaryStripNode}
-                    {popoverNodes}
-                  </>
-                )}
+                {popoverNodes}
               </div>
             )}
           </div>
 
           {/* Fixed RIGHT Toolbar */}
-          {!note.isTrashed && isToolbarPinned && toolbarLayout.dock === 'right' && mainToolbarNode}
+          {!readOnly && isToolbarPinned && toolbarLayout.dock === 'right' && (
+            <div data-print-hide="true" className="shrink-0 h-full">
+              {mainToolbarNode}
+            </div>
+          )}
         </div>
 
-        {/* Fixed BOTTOM Toolbar */}
-        {!note.isTrashed && isToolbarPinned && toolbarLayout.dock === 'bottom' && mainToolbarNode}
+        {/* Fixed BOTTOM Toolbar + IN-FLOW Secondary Strip (never covers content!) */}
+        {!readOnly && isToolbarPinned && toolbarLayout.dock === 'bottom' && (
+          <div data-print-hide="true" className="shrink-0 flex flex-col">
+            {hasSecondaryStrip && (
+              <div className="w-full border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex justify-center">
+                {secondaryStripNode}
+              </div>
+            )}
+            {mainToolbarNode}
+          </div>
+        )}
 
         {/* Magnetic Edge Snap Indicator while Dragging */}
         <ToolbarSnapPreview snapEdge={toolbarDrag.snapEdge} />
 
         {/* Live Dragging Preview */}
-        {!note.isTrashed && toolbarDrag.active && (
+        {!readOnly && toolbarDrag.active && (
           <div
+            data-print-hide="true"
             style={{ left: `${toolbarDrag.x}px`, top: `${toolbarDrag.y}px` }}
             className="pointer-events-none absolute z-[55] max-w-[calc(100%-16px)] max-h-[calc(100%-16px)] opacity-95"
           >
@@ -2770,7 +3209,7 @@ export function UnifiedNoteCanvas({
         )}
 
         {/* FLOATING TOOLBAR MODES (Docked Bottom/Top/Left/Right OR Free-Floating anywhere!) */}
-        {!note.isTrashed && !isToolbarPinned && !toolbarDrag.active && (
+        {!readOnly && !isToolbarPinned && !toolbarDrag.active && (
           <>
             {toolbarLayout.dock === 'bottom' && (
               <div className="pointer-events-none absolute bottom-3 inset-x-0 z-[50] flex flex-col items-center gap-2 px-3 pb-[env(safe-area-inset-bottom)]">

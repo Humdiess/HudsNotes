@@ -2,30 +2,33 @@
 
 import { useCallback, useState } from 'react';
 import type {
+  AuthUser,
   FolderRecord,
   NoteListItem,
   NoteRecord,
   PaginatedNotesResponse,
 } from '@/types/note';
-import { LockScreen } from '@/components/LockScreen';
+import { LandingAuthPage } from '@/components/LandingAuthPage';
 import { NotesWorkspace } from '@/components/NotesWorkspace';
 
 interface HudsNotesAppProps {
-  initialAuthenticated: boolean;
+  initialUser: AuthUser | null;
   initialNotes: NoteListItem[];
   initialFolders: FolderRecord[];
   initialActiveNote: NoteRecord | null;
   initialStorageMode: 'supabase' | 'local';
+  initialLegacyCount: { notes: number; folders: number };
 }
 
 export function HudsNotesApp({
-  initialAuthenticated,
+  initialUser,
   initialNotes,
   initialFolders,
   initialActiveNote,
   initialStorageMode,
+  initialLegacyCount,
 }: HudsNotesAppProps) {
-  const [authenticated, setAuthenticated] = useState(initialAuthenticated);
+  const [user, setUser] = useState<AuthUser | null>(initialUser);
   const [notes, setNotes] = useState<NoteListItem[]>(initialNotes);
   const [folders, setFolders] = useState<FolderRecord[]>(initialFolders);
   const [activeNote, setActiveNote] = useState<NoteRecord | null>(
@@ -34,50 +37,64 @@ export function HudsNotesApp({
   const [storageMode, setStorageMode] = useState<'supabase' | 'local'>(
     initialStorageMode
   );
-  const [isHydratingAfterUnlock, setIsHydratingAfterUnlock] = useState(false);
+  const [legacyCount, setLegacyCount] = useState(initialLegacyCount);
+  const [isHydratingAfterLogin, setIsHydratingAfterLogin] = useState(false);
 
-  const handleUnlocked = useCallback(async (mode: 'supabase' | 'local') => {
-    setStorageMode(mode);
-    setIsHydratingAfterUnlock(true);
-    try {
-      const [listRes, folderRes] = await Promise.all([
-        fetch('/api/notes?filter=all&pageSize=80'),
-        fetch('/api/folders'),
-      ]);
+  const handleAuthenticated = useCallback(
+    async (payload: {
+      user: AuthUser;
+      storageMode: 'supabase' | 'local';
+      legacyCount: { notes: number; folders: number };
+    }) => {
+      setStorageMode(payload.storageMode);
+      setLegacyCount(payload.legacyCount);
+      setIsHydratingAfterLogin(true);
+      try {
+        const [listRes, folderRes] = await Promise.all([
+          fetch('/api/notes?filter=all&pageSize=80'),
+          fetch('/api/folders'),
+        ]);
 
-      if (folderRes.ok) {
-        const folderPayload = (await folderRes.json()) as { data?: FolderRecord[] };
-        setFolders(folderPayload.data ?? []);
-      }
-
-      if (listRes.ok) {
-        const listData = (await listRes.json()) as PaginatedNotesResponse;
-        setNotes(listData.data);
-        setStorageMode(listData.storageMode);
-        if (listData.data[0]) {
-          const noteRes = await fetch(`/api/notes/${listData.data[0].id}`);
-          if (noteRes.ok) {
-            const notePayload = (await noteRes.json()) as { data?: NoteRecord };
-            setActiveNote(notePayload.data ?? null);
-          }
-        } else {
-          setActiveNote(null);
+        if (folderRes.ok) {
+          const folderPayload = (await folderRes.json()) as {
+            data?: FolderRecord[];
+          };
+          setFolders(folderPayload.data ?? []);
         }
-      }
-      setAuthenticated(true);
-    } finally {
-      setIsHydratingAfterUnlock(false);
-    }
-  }, []);
 
-  const handleLocked = useCallback(() => {
-    setAuthenticated(false);
+        if (listRes.ok) {
+          const listData = (await listRes.json()) as PaginatedNotesResponse;
+          setNotes(listData.data);
+          setStorageMode(listData.storageMode);
+          if (listData.data[0]) {
+            const noteRes = await fetch(`/api/notes/${listData.data[0].id}`);
+            if (noteRes.ok) {
+              const notePayload = (await noteRes.json()) as {
+                data?: NoteRecord;
+              };
+              setActiveNote(notePayload.data ?? null);
+            }
+          } else {
+            setActiveNote(null);
+          }
+        }
+        setUser(payload.user);
+      } finally {
+        setIsHydratingAfterLogin(false);
+      }
+    },
+    []
+  );
+
+  const handleSignedOut = useCallback(() => {
+    setUser(null);
     setNotes([]);
     setFolders([]);
     setActiveNote(null);
+    setLegacyCount({ notes: 0, folders: 0 });
   }, []);
 
-  if (isHydratingAfterUnlock) {
+  if (isHydratingAfterLogin) {
     return (
       <main
         id="main-content"
@@ -86,22 +103,29 @@ export function HudsNotesApp({
         role="status"
         aria-busy="true"
       >
-        Menyiapkan catatan...
+        Menyiapkan ruang catatan terenkripsi...
       </main>
     );
   }
 
-  if (!authenticated) {
-    return <LockScreen onUnlocked={(mode) => void handleUnlocked(mode)} />;
+  if (!user) {
+    return (
+      <LandingAuthPage
+        storageMode={storageMode}
+        onAuthenticated={(payload) => void handleAuthenticated(payload)}
+      />
+    );
   }
 
   return (
     <NotesWorkspace
+      user={user}
       initialNotes={notes}
       initialFolders={folders}
       initialActiveNote={activeNote}
       initialStorageMode={storageMode}
-      onLocked={handleLocked}
+      initialLegacyCount={legacyCount}
+      onLocked={handleSignedOut}
     />
   );
 }

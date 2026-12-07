@@ -294,9 +294,19 @@
 
 .huds-editor mark {
   background-color: var(--bg-highlight);
-  color: var(--text-primary);
-  padding: 0.05rem 0.22rem;
+  color: #1C1C1E;
+  padding: 0.05rem 0.24rem;
   border-radius: 4px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+[data-theme="dark"] .huds-editor mark:not([data-color]) {
+  color: var(--text-primary);
+}
+
+[data-theme="dark"] .huds-editor mark[data-color] {
+  color: #141416;
 }
 
 .huds-editor hr {
@@ -422,6 +432,147 @@
   inset: 0;
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   pointer-events: none;
+}
+
+/* ==================== LIBRARY LANDING MOTION GRAPHICS ==================== */
+@keyframes huds-draw-stroke {
+  0% {
+    stroke-dashoffset: 320;
+    opacity: 0.25;
+  }
+  20% {
+    opacity: 1;
+  }
+  75% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes huds-cursor-a {
+  0%, 100% {
+    transform: translate3d(18px, 14px, 0);
+  }
+  33% {
+    transform: translate3d(146px, 42px, 0);
+  }
+  66% {
+    transform: translate3d(92px, 118px, 0);
+  }
+}
+
+@keyframes huds-cursor-b {
+  0%, 100% {
+    transform: translate3d(230px, 128px, 0);
+  }
+  40% {
+    transform: translate3d(164px, 78px, 0);
+  }
+  75% {
+    transform: translate3d(262px, 52px, 0);
+  }
+}
+
+@keyframes huds-float-card {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -5px, 0);
+  }
+}
+
+@keyframes huds-highlight-sweep {
+  0%, 10% {
+    transform: scaleX(0);
+  }
+  45%, 88% {
+    transform: scaleX(1);
+  }
+  100% {
+    transform: scaleX(0);
+  }
+}
+
+.huds-motion-stroke {
+  stroke-dasharray: 320;
+  stroke-dashoffset: 0;
+  animation: huds-draw-stroke 4.6s cubic-bezier(0.22, 1, 0.36, 1) infinite alternate;
+}
+
+.huds-motion-cursor-a {
+  animation: huds-cursor-a 7.5s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.huds-motion-cursor-b {
+  animation: huds-cursor-b 8.5s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.huds-motion-float {
+  animation: huds-float-card 5.4s ease-in-out infinite;
+}
+
+.huds-motion-highlight {
+  transform-origin: left center;
+  animation: huds-highlight-sweep 5.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+/* ==================== CLEAN VECTOR PDF EXPORT (@media print) ==================== */
+@media print {
+  @page {
+    size: auto;
+    margin: 12mm;
+  }
+
+  html,
+  body {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #1c1c1e !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  [data-print-hide="true"],
+  aside,
+  header,
+  [role="toolbar"],
+  [role="dialog"],
+  .skip-link {
+    display: none !important;
+  }
+
+  main,
+  #main-content,
+  [data-print-expand="true"] {
+    display: block !important;
+    position: static !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  [data-print-sheet="true"] {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 0 !important;
+    transform: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    padding: 4mm 2mm !important;
+  }
+
+  .huds-editor mark {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
 }
 
 /* Respect reduced motion (R-39) */

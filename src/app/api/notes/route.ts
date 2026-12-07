@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server';
-import { apiError, requireAuth } from '@/lib/api-helpers';
+import { apiError, requireAuthUser } from '@/lib/api-helpers';
 import { createNote, listNotes } from '@/lib/storage';
 import { CreateNoteSchema, ListNotesQuerySchema } from '@/lib/validation';
 
 export async function GET(request: Request) {
-  const unauth = await requireAuth();
-  if (unauth) return unauth;
+  const { user, error: authErr } = await requireAuthUser();
+  if (authErr) return authErr;
 
   const url = new URL(request.url);
   const parsed = ListNotesQuerySchema.safeParse({
@@ -27,17 +27,25 @@ export async function GET(request: Request) {
   }
 
   try {
-    const result = await listNotes(parsed.data);
+    const result = await listNotes(user.id, parsed.data);
     return NextResponse.json(result);
   } catch (err) {
-    console.error('[HudsNotes] List notes failed:', err instanceof Error ? err.message : 'unknown');
+    const msg = err instanceof Error ? err.message : 'unknown';
+    console.error('[HudsNotes] List notes failed:', msg);
+    if (msg.includes('user_id')) {
+      return apiError(
+        400,
+        'MIGRATION_REQUIRED',
+        'Skema SaaS belum dijalankan di Supabase. Jalankan supabase/schema.sql di Supabase SQL Editor dulu.'
+      );
+    }
     return apiError(500, 'STORAGE_ERROR', 'Gagal memuat daftar catatan.');
   }
 }
 
 export async function POST(request: Request) {
-  const unauth = await requireAuth();
-  if (unauth) return unauth;
+  const { user, error: authErr } = await requireAuthUser();
+  if (authErr) return authErr;
 
   let body: unknown;
   try {
@@ -57,16 +65,23 @@ export async function POST(request: Request) {
   }
 
   try {
-    const created = await createNote(parsed.data);
+    const created = await createNote(user.id, parsed.data);
     return NextResponse.json({ data: created }, { status: 201 });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'unknown';
     console.error('[HudsNotes] Create note failed:', msg);
+    if (msg.includes('user_id') || msg.includes('share_token')) {
+      return apiError(
+        400,
+        'MIGRATION_REQUIRED',
+        'Skema SaaS belum dijalankan di Supabase. Jalankan supabase/schema.sql di Supabase SQL Editor.'
+      );
+    }
     if (msg.includes('row-level security')) {
       return apiError(
         403,
         'RLS_DENIED',
-        'Akses ditolak RLS Supabase: jalankan supabase/schema.sql dengan HUDSNOTES_SESSION_SECRET yang sama atau isi SUPABASE_SECRET_KEY.'
+        'Akses ditolak RLS Supabase: jalankan supabase/schema.sql di Supabase SQL Editor.'
       );
     }
     return apiError(500, 'STORAGE_ERROR', 'Gagal membuat catatan baru.');

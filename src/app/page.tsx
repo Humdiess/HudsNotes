@@ -1,22 +1,29 @@
-import { isAuthenticated } from '@/lib/auth';
-import { getNoteById, getStorageMode, listFolders, listNotes } from '@/lib/storage';
+import { getCurrentUser } from '@/lib/auth';
+import {
+  countLegacyUnclaimedRecords,
+  getNoteById,
+  getStorageMode,
+  listFolders,
+  listNotes,
+} from '@/lib/storage';
 import { HudsNotesApp } from '@/components/HudsNotesApp';
 import type { FolderRecord, NoteListItem, NoteRecord } from '@/types/note';
 
 export const dynamic = 'force-dynamic';
 
 export default async function HomePage() {
-  const authenticated = await isAuthenticated();
+  const user = await getCurrentUser();
   const storageMode = getStorageMode();
 
-  if (!authenticated) {
+  if (!user) {
     return (
       <HudsNotesApp
-        initialAuthenticated={false}
+        initialUser={null}
         initialNotes={[]}
         initialFolders={[]}
         initialActiveNote={null}
         initialStorageMode={storageMode}
+        initialLegacyCount={{ notes: 0, folders: 0 }}
       />
     );
   }
@@ -25,10 +32,11 @@ export default async function HomePage() {
   let initialFolders: FolderRecord[] = [];
   let firstNote: NoteRecord | null = null;
   let resolvedStorageMode: 'supabase' | 'local' = storageMode;
+  let legacyCount = { notes: 0, folders: 0 };
 
   try {
-    const [list, folders] = await Promise.all([
-      listNotes({
+    const [list, folders, legacy] = await Promise.all([
+      listNotes(user.id, {
         filter: 'all',
         folderId: '',
         q: '',
@@ -36,26 +44,31 @@ export default async function HomePage() {
         page: 1,
         pageSize: 80,
       }),
-      listFolders(),
+      listFolders(user.id),
+      countLegacyUnclaimedRecords(),
     ]);
     initialNotes = list.data;
     initialFolders = folders;
     resolvedStorageMode = list.storageMode;
-    firstNote = list.data[0] ? await getNoteById(list.data[0].id) : null;
+    legacyCount = legacy;
+    firstNote = list.data[0]
+      ? await getNoteById(user.id, list.data[0].id)
+      : null;
   } catch (err) {
     console.error(
-      '[HudsNotes] Initial Supabase load failed:',
+      '[HudsNotes] Initial load failed:',
       err instanceof Error ? err.message : 'unknown'
     );
   }
 
   return (
     <HudsNotesApp
-      initialAuthenticated={true}
+      initialUser={user}
       initialNotes={initialNotes}
       initialFolders={initialFolders}
       initialActiveNote={firstNote}
       initialStorageMode={resolvedStorageMode}
+      initialLegacyCount={legacyCount}
     />
   );
 }

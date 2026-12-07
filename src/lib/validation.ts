@@ -6,8 +6,38 @@ import type {
 } from '@/types/note';
 
 export const LoginSchema = z.object({
+  email: z.string().trim().email('Masukkan alamat email yang valid.').max(160),
   password: z.string().min(1, 'Password wajib diisi.').max(256),
 });
+
+export const RegisterSchema = z.object({
+  displayName: z
+    .string()
+    .trim()
+    .min(2, 'Nama minimal 2 karakter.')
+    .max(50, 'Nama maksimal 50 karakter.'),
+  email: z.string().trim().email('Masukkan alamat email yang valid.').max(160),
+  password: z
+    .string()
+    .min(8, 'Password minimal 8 karakter.')
+    .max(256, 'Password terlalu panjang.'),
+});
+
+export const ClaimLegacySchema = z.object({
+  vaultPassword: z
+    .string()
+    .min(1, 'Masukkan password catatan lama untuk verifikasi pemilik.')
+    .max(256),
+});
+
+export const UpdateShareSchema = z.object({
+  permission: z.enum(['private', 'view', 'edit']),
+  regenerateToken: z.boolean().optional().default(false),
+});
+
+export const ShareTokenSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{16,48}$/, 'Link bagikan tidak valid.');
 
 const ProseMirrorNodeSchema: z.ZodType<ProseMirrorNode> = z.lazy(() =>
   z.object({
@@ -210,6 +240,12 @@ export const UpdateNoteSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
   isPinned: z.boolean().optional(),
   isTrashed: z.boolean().optional(),
+  tableStyle: z.enum(['comic', 'clean']).optional(),
+});
+
+export const UpdateSharedNoteSchema = z.object({
+  title: z.string().max(240).optional(),
+  content: NoteContentSchema.optional(),
   tableStyle: z.enum(['comic', 'clean']).optional(),
 });
 

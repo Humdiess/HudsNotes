@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, requireAuth } from '@/lib/api-helpers';
+import { apiError, requireAuthUser } from '@/lib/api-helpers';
 import { deleteFolder, updateFolder } from '@/lib/storage';
 import { NoteIdSchema, UpdateFolderSchema } from '@/lib/validation';
 
@@ -8,8 +8,8 @@ interface RouteContext {
 }
 
 export async function PATCH(request: Request, context: RouteContext) {
-  const unauth = await requireAuth();
-  if (unauth) return unauth;
+  const { user, error: authErr } = await requireAuthUser();
+  if (authErr) return authErr;
 
   const { id } = await context.params;
   if (!NoteIdSchema.safeParse(id).success) {
@@ -33,7 +33,7 @@ export async function PATCH(request: Request, context: RouteContext) {
   }
 
   try {
-    const { folder, cycleError } = await updateFolder(id, parsed.data);
+    const { folder, cycleError } = await updateFolder(user.id, id, parsed.data);
     if (cycleError) {
       return apiError(
         422,
@@ -48,11 +48,11 @@ export async function PATCH(request: Request, context: RouteContext) {
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'unknown';
     console.error('[HudsNotes] Update folder failed:', msg);
-    if (msg.includes('parent_id')) {
+    if (msg.includes('parent_id') || msg.includes('user_id')) {
       return apiError(
         400,
         'MIGRATION_REQUIRED',
-        'Kolom subfolder (parent_id) belum ada di Supabase. Jalankan SQL migrasi 2 baris di Supabase SQL Editor dulu.'
+        'Kolom subfolder belum ada di Supabase. Jalankan supabase/schema.sql di Supabase SQL Editor.'
       );
     }
     return apiError(500, 'STORAGE_ERROR', 'Gagal memperbarui folder.');
@@ -60,8 +60,8 @@ export async function PATCH(request: Request, context: RouteContext) {
 }
 
 export async function DELETE(_request: Request, context: RouteContext) {
-  const unauth = await requireAuth();
-  if (unauth) return unauth;
+  const { user, error: authErr } = await requireAuthUser();
+  if (authErr) return authErr;
 
   const { id } = await context.params;
   if (!NoteIdSchema.safeParse(id).success) {
@@ -69,7 +69,7 @@ export async function DELETE(_request: Request, context: RouteContext) {
   }
 
   try {
-    await deleteFolder(id);
+    await deleteFolder(user.id, id);
     return NextResponse.json({ deleted: true });
   } catch (err) {
     console.error('[HudsNotes] Delete folder failed:', err instanceof Error ? err.message : 'unknown');

@@ -1,30 +1,29 @@
 import { NextResponse } from 'next/server';
+import { cookies } from 'next/headers';
 import {
   checkLoginRateLimit,
-  clearFailedLogins,
+  clearFailedLogin,
   recordFailedLogin,
-  setSessionCookie,
-  verifyPassword,
+  setLocalSessionCookie,
+  isSupabaseAuthEnabled,
 } from '@/lib/auth';
 import { apiError, getClientIpKey } from '@/lib/api-helpers';
+import {
+  authenticateLocalUser,
+  countLegacyUnclaimedRecords,
+  getStorageMode,
+} from '@/lib/storage';
 import { LoginSchema } from '@/lib/validation';
-import { getStorageMode } from '@/lib/storage';
+import { createClient as createSupabaseServerClient } from '@/utils/supabase/server';
 
 export async function POST(request: Request) {
   const clientKey = getClientIpKey(request);
   const limit = await checkLoginRateLimit(clientKey);
   if (!limit.allowed) {
-    return NextResponse.json(
-      {
-        error: {
-          code: 'RATE_LIMITED',
-          message: `Terlalu banyak percobaan gagal. Coba lagi dalam ${Math.ceil(limit.retryAfterSeconds / 60)} menit.`,
-        },
-      },
-      {
-        status: 429,
-        headers: { 'Retry-After': String(limit.retryAfterSeconds) },
-      }
+    return apiError(
+      429,
+      'RATE_LIMITED',
+      `Terlalu banyak percobaan gagal. Coba lagi dalam ${Math.ceil(limit.retryAfterSeconds / 60)} menit.`
     );
   }
 
@@ -40,31 +39,66 @@ export async function POST(request: Request) {
     return apiError(
       422,
       'VALIDATION_ERROR',
-      'Password wajib diisi.',
-      parsed.error.flatten()
+      parsed.error.issues[0]?.message || 'Email dan password wajib diisi.'
     );
   }
 
-  try {
-    const valid = verifyPassword(parsed.data.password);
-    if (!valid) {
+  const { email, password } = parsed.data;
+
+  if (isSupabaseAuthEnabled()) {
+    const cookieStore = await cookies();
+    const supabase = createSupabaseServerClient(cookieStore);
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email,
+      password,
+    });
+
+    if (error || !data.user) {
       await recordFailedLogin(clientKey);
-      return apiError(401, 'INVALID_PASSWORD', 'Password salah. Periksa kembali lalu coba lagi.');
+      const lower = (error?.message || '').toLowerCase();
+      if (lower.includes('email not confirmed')) {
+        return apiError(
+          403,
+          'EMAIL_NOT_CONFIRMED',
+          'Email belum dikonfirmasi. Buka kotak masuk email kamu untuk verifikasi dulu.'
+        );
+      }
+      return apiError(401, 'INVALID_CREDENTIALS', 'Email atau password salah.');
     }
 
-    await clearFailedLogins(clientKey);
-    await setSessionCookie();
+    await clearFailedLogin(clientKey);
+    const metaName =
+      typeof data.user.user_metadata?.display_name === 'string'
+        ? data.user.user_metadata.display_name.trim()
+        : '';
+    const user = {
+      id: data.user.id,
+      email: data.user.email ?? email,
+      displayName: metaName || email.split('@')[0] || 'Pengguna',
+    };
+    const legacy = await countLegacyUnclaimedRecords();
 
     return NextResponse.json({
       authenticated: true,
+      user,
       storageMode: getStorageMode(),
+      legacyCount: legacy,
     });
-  } catch (err) {
-    console.error('[HudsNotes] Login failed:', err instanceof Error ? err.message : 'unknown');
-    return apiError(
-      500,
-      'AUTH_CONFIG_ERROR',
-      'Konfigurasi sesi server belum lengkap. Pastikan environment variable sudah diisi.'
-    );
   }
+
+  const user = await authenticateLocalUser(email, password);
+  if (!user) {
+    await recordFailedLogin(clientKey);
+    return apiError(401, 'INVALID_CREDENTIALS', 'Email atau password salah.');
+  }
+
+  await clearFailedLogin(clientKey);
+  await setLocalSessionCookie(user);
+  const legacy = await countLegacyUnclaimedRecords();
+  return NextResponse.json({
+    authenticated: true,
+    user,
+    storageMode: getStorageMode(),
+    legacyCount: legacy,
+  });
 }

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  AuthUser,
   FolderRecord,
   NoteListItem,
   NoteRecord,
@@ -10,12 +11,15 @@ import type {
 } from '@/types/note';
 import { getTemplates } from '@/lib/templates';
 import { noteToMarkdown } from '@/lib/markdown';
+import { useRealtimeCollab } from '@/lib/useRealtimeCollab';
 import { Sidebar, type SidebarFilter } from '@/components/Sidebar';
 import {
   UnifiedNoteCanvas,
   type SaveStatus,
 } from '@/components/canvas/UnifiedNoteCanvas';
 import { CommandPalette } from '@/components/CommandPalette';
+import { ShareNoteModal } from '@/components/ShareNoteModal';
+import { ClaimLegacyModal } from '@/components/ClaimLegacyModal';
 import { Toast, type ToastState } from '@/components/Toast';
 import {
   PlusIcon,
@@ -25,18 +29,22 @@ import {
 } from '@/components/icons/Icons';
 
 interface NotesWorkspaceProps {
+  user: AuthUser;
   initialNotes: NoteListItem[];
   initialFolders: FolderRecord[];
   initialActiveNote: NoteRecord | null;
   initialStorageMode: 'supabase' | 'local';
+  initialLegacyCount: { notes: number; folders: number };
   onLocked: () => void;
 }
 
 export function NotesWorkspace({
+  user,
   initialNotes,
   initialFolders,
   initialActiveNote,
   initialStorageMode,
+  initialLegacyCount,
   onLocked,
 }: NotesWorkspaceProps) {
   const [notes, setNotes] = useState<NoteListItem[]>(initialNotes);
@@ -47,6 +55,10 @@ export function NotesWorkspace({
   const [storageMode, setStorageMode] = useState<'supabase' | 'local'>(
     initialStorageMode
   );
+  const [legacyCount, setLegacyCount] = useState(initialLegacyCount);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [isClaimLegacyOpen, setIsClaimLegacyOpen] = useState(false);
+  const [remoteSyncVersion, setRemoteSyncVersion] = useState(0);
   const [filter, setFilter] = useState<SidebarFilter>('all');
   const [activeFolderId, setActiveFolderId] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -156,6 +168,91 @@ export function NotesWorkspace({
     [activeFolderId, activeTag, filter, onLocked, searchQuery]
   );
 
+  const refetchActiveNote = useCallback(
+    async (noteId: string) => {
+      try {
+        const res = await fetch(`/api/notes/${noteId}`);
+        if (res.status === 401) {
+          onLocked();
+          return;
+        }
+        if (!res.ok) return;
+        const payload = (await res.json()) as { data?: NoteRecord };
+        if (payload.data) {
+          setActiveNote((prev) =>
+            prev && prev.id === noteId ? payload.data! : prev
+          );
+          setRemoteSyncVersion((v) => v + 1);
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+    },
+    [onLocked]
+  );
+
+  const {
+    status: realtimeStatus,
+    collaborators,
+    remoteCursors,
+    remoteLiveStrokes,
+    broadcastNoteUpdate,
+    broadcastDocRefetch,
+    broadcastCursor,
+    broadcastLiveStroke,
+    broadcastWorkspaceChange,
+  } = useRealtimeCollab({
+    noteId: activeNote?.id ?? null,
+    workspaceKey: user.id,
+    storageMode,
+    displayName: user.displayName,
+    isGuest: false,
+    onRemoteNotePatch: (patch) => {
+      setActiveNote((prev) => {
+        if (!prev || prev.id !== patch.noteId) return prev;
+        return {
+          ...prev,
+          ...(patch.title !== undefined ? { title: patch.title } : {}),
+          ...(patch.content !== undefined ? { content: patch.content } : {}),
+          ...(patch.tableStyle !== undefined
+            ? { tableStyle: patch.tableStyle }
+            : {}),
+          updatedAt: patch.updatedAt || prev.updatedAt,
+        };
+      });
+      if (patch.title !== undefined) {
+        setNotes((prev) =>
+          prev.map((item) =>
+            item.id === patch.noteId
+              ? { ...item, title: patch.title!, updatedAt: patch.updatedAt }
+              : item
+          )
+        );
+      }
+      setRemoteSyncVersion((v) => v + 1);
+    },
+    onRemoteRefetchNote: (targetId) => {
+      void refetchActiveNote(targetId);
+      void fetchNotes();
+    },
+    onRemoteWorkspaceChange: () => {
+      void fetchFolders();
+      void fetchNotes();
+    },
+  });
+
+  // Catch-up sync when switching back to this browser tab / waking phone
+  useEffect(() => {
+    function onVisible() {
+      if (document.visibilityState === 'visible') {
+        void fetchFolders();
+        void fetchNotes();
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [fetchFolders, fetchNotes]);
+
   const firstRenderRef = useRef(true);
   useEffect(() => {
     if (firstRenderRef.current) {
@@ -197,6 +294,8 @@ export function NotesWorkspace({
 
       const saved = payload.data;
       setSaveStatus('saved');
+      broadcastDocRefetch(saved.id);
+      broadcastWorkspaceChange();
       try {
         localStorage.removeItem(`hudsnotes:draft:${saved.id}`);
       } catch {
@@ -256,7 +355,7 @@ export function NotesWorkspace({
       pendingPatchRef.current = pending;
       setSaveStatus('error');
     }
-  }, [onLocked]);
+  }, [broadcastDocRefetch, broadcastWorkspaceChange, onLocked]);
 
   const queueSave = useCallback(
     (
@@ -265,6 +364,12 @@ export function NotesWorkspace({
         Pick<NoteRecord, 'title' | 'folderId' | 'content' | 'tableStyle' | 'isPinned'>
       >
     ) => {
+      broadcastNoteUpdate({
+        noteId: id,
+        title: patch.title,
+        content: patch.content,
+        tableStyle: patch.tableStyle,
+      });
       const prev = pendingPatchRef.current;
       const mergedPatch =
         prev && prev.id === id ? { ...prev.patch, ...patch } : patch;
@@ -287,7 +392,7 @@ export function NotesWorkspace({
         void flushPendingSave();
       }, 450);
     },
-    [flushPendingSave]
+    [broadcastNoteUpdate, flushPendingSave]
   );
 
   const handleCreateFolder = useCallback(
@@ -313,6 +418,7 @@ export function NotesWorkspace({
           return;
         }
         await fetchFolders();
+        broadcastWorkspaceChange();
         showToast(
           parentId
             ? `Subfolder "${payload.data.name}" dibuat`
@@ -322,7 +428,7 @@ export function NotesWorkspace({
         showToast('Gagal membuat folder.', { tone: 'error' });
       }
     },
-    [fetchFolders, onLocked, showToast]
+    [broadcastWorkspaceChange, fetchFolders, onLocked, showToast]
   );
 
   const handleMoveFolder = useCallback(
@@ -344,6 +450,7 @@ export function NotesWorkspace({
           return;
         }
         await fetchFolders();
+        broadcastWorkspaceChange();
         showToast(
           parentId
             ? 'Folder dipindahkan ke dalam folder tujuan'
@@ -353,7 +460,7 @@ export function NotesWorkspace({
         showToast('Gagal memindahkan folder.', { tone: 'error' });
       }
     },
-    [fetchFolders, showToast]
+    [broadcastWorkspaceChange, fetchFolders, showToast]
   );
 
   const handleRenameFolder = useCallback(
@@ -782,6 +889,9 @@ export function NotesWorkspace({
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <Sidebar
+        user={user}
+        legacyCount={legacyCount}
+        onOpenClaimLegacy={() => setIsClaimLegacyOpen(true)}
         notes={notes}
         folders={folders}
         activeNoteId={activeNote?.id ?? null}
@@ -840,6 +950,11 @@ export function NotesWorkspace({
           note={activeNote}
           folders={folders}
           saveStatus={saveStatus}
+          remoteSyncVersion={remoteSyncVersion}
+          realtimeStatus={realtimeStatus}
+          collaborators={collaborators}
+          remoteCursors={remoteCursors}
+          remoteLiveStrokes={remoteLiveStrokes}
           isSidebarOpen={isDesktopSidebarOpen && !isFocusMode}
           isFocusMode={isFocusMode}
           mobileMenuTriggerRef={mobileMenuTriggerRef}
@@ -861,6 +976,9 @@ export function NotesWorkspace({
             setActiveNote((prev) => (prev ? { ...prev, content } : prev));
             queueSave(activeNote.id, { content });
           }}
+          onCursorMove={broadcastCursor}
+          onLiveStroke={broadcastLiveStroke}
+          onOpenShare={() => setIsShareModalOpen(true)}
           onMoveFolder={(folderId) => void handleMoveNoteToFolder(folderId)}
           onTogglePin={() => void handleTogglePin()}
           onToggleTableStyle={() => void handleToggleTableStyle()}
@@ -1018,6 +1136,43 @@ export function NotesWorkspace({
             </div>
           </div>
         </div>
+      )}
+
+      {isShareModalOpen && activeNote && (
+        <ShareNoteModal
+          note={activeNote}
+          onUpdated={(updated) => {
+            setActiveNote(updated);
+            setNotes((prev) =>
+              prev.map((n) =>
+                n.id === updated.id
+                  ? {
+                      ...n,
+                      shareToken: updated.shareToken,
+                      sharePermission: updated.sharePermission,
+                    }
+                  : n
+              )
+            );
+          }}
+          onClose={() => setIsShareModalOpen(false)}
+          onNotify={(msg, tone) => showToast(msg, { tone })}
+        />
+      )}
+
+      {isClaimLegacyOpen && (
+        <ClaimLegacyModal
+          legacyCount={legacyCount}
+          onClaimed={({ claimedNotes, claimedFolders }) => {
+            setIsClaimLegacyOpen(false);
+            setLegacyCount({ notes: 0, folders: 0 });
+            void Promise.all([fetchFolders(), fetchNotes()]);
+            showToast(
+              `${claimedNotes} catatan & ${claimedFolders} folder lama dipindahkan dan dienkripsi!`
+            );
+          }}
+          onClose={() => setIsClaimLegacyOpen(false)}
+        />
       )}
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />

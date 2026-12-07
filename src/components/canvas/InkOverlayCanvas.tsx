@@ -68,6 +68,7 @@ interface InkOverlayCanvasProps {
   height: number;
   zoom: number;
   strokes: SketchElement[];
+  remoteLiveStrokes?: SketchElement[];
   textBoxes: CanvasTextBox[];
   images: CanvasImageItem[];
   tables: CanvasTableItem[];
@@ -89,6 +90,7 @@ interface InkOverlayCanvasProps {
   onDuplicateSelection: () => void;
   onDeleteSelection: () => void;
   onRecolorSelection: (color: string) => void;
+  onLiveStroke?: (stroke: SketchElement | null) => void;
   onExpandHeight?: (neededY: number) => void;
 }
 
@@ -148,6 +150,7 @@ export function InkOverlayCanvas({
   height,
   zoom,
   strokes,
+  remoteLiveStrokes = [],
   textBoxes,
   images,
   tables,
@@ -169,6 +172,7 @@ export function InkOverlayCanvas({
   onDuplicateSelection,
   onDeleteSelection,
   onRecolorSelection,
+  onLiveStroke,
   onExpandHeight,
 }: InkOverlayCanvasProps) {
   const { theme } = useTheme();
@@ -185,10 +189,14 @@ export function InkOverlayCanvas({
 
   const [eraserCursor, setEraserCursor] = useState<SketchPoint | null>(null);
 
-  const updateDraft = useCallback((next: SketchElement | null) => {
-    draftRef.current = next;
-    setDraft(next);
-  }, []);
+  const updateDraft = useCallback(
+    (next: SketchElement | null) => {
+      draftRef.current = next;
+      setDraft(next);
+      onLiveStroke?.(next);
+    },
+    [onLiveStroke]
+  );
 
   const dragRef = useRef<{
     mode: 'draw' | 'move-group' | 'resize-group' | 'lasso' | 'marquee' | 'erase' | null;
@@ -223,7 +231,11 @@ export function InkOverlayCanvas({
     ctx.clearRect(0, 0, width, height);
 
     const rc = rough.canvas(canvas);
-    const all = draft ? [...strokes, draft] : strokes;
+    const all = [
+      ...strokes,
+      ...remoteLiveStrokes,
+      ...(draft ? [draft] : []),
+    ];
     for (const item of all) {
       renderSketchElement(ctx, rc, item, renderStyle, theme);
     }
@@ -319,6 +331,7 @@ export function InkOverlayCanvas({
     height,
     lassoPoints,
     marqueeBox,
+    remoteLiveStrokes,
     renderStyle,
     selectionBounds,
     strokes,
